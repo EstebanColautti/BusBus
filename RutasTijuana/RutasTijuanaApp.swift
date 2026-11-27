@@ -96,7 +96,8 @@ private struct MainTabs: View {
         .sheet(isPresented: Binding(get: { !welcomeSeen && !Self.skipsWelcome }, set: { if !$0 { welcomeSeen = true } })) {
             WelcomeView {
                 welcomeSeen = true
-                CLLocationManager().requestWhenInUseAuthorization()
+                // El administrador debe seguir vivo para que aparezca el diálogo del sistema.
+                Self.permissionManager.requestWhenInUseAuthorization()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
@@ -113,6 +114,8 @@ private struct MainTabs: View {
                                                         licenseStatus: "", groups: [], features: [])
         )
     }
+
+    private static let permissionManager = CLLocationManager()
 
     private static var skipsWelcome: Bool {
         #if DEBUG

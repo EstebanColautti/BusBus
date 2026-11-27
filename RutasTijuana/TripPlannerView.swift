@@ -269,6 +269,10 @@ struct TripPlannerView: View {
     @State private var requiredRouteName: String?
     @State private var showingSteps = false
     @State private var mapReady = false
+    /// Aviso breve sobre el mapa («Casa guardada»).
+    @State private var toast: String?
+    @State private var searchingAlternative = false
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var requests = TripRequests.shared
     @ObservedObject private var network = NetworkStatus.shared
     @State private var selectedLegIndex: Int?
@@ -516,6 +520,14 @@ struct TripPlannerView: View {
                     if !travelling {
                         VStack(spacing: 0) {
                             homeSearch.fixedSize(horizontal: false, vertical: true).padding(14)
+                            if let toast {
+                                Label(toast, systemImage: "checkmark.circle.fill")
+                                    .font(AppDesign.subtitle)
+                                    .padding(.horizontal, 14).frame(minHeight: 40)
+                                    .appSearchSurface()
+                                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
+                                    .accessibilityIdentifier("home-toast")
+                            }
                             Spacer(minLength: 0)
                         }
                         .frame(maxHeight: .infinity, alignment: .top)
@@ -543,6 +555,18 @@ struct TripPlannerView: View {
             if !useCurrentOrigin && origin != nil && destination != nil && trip == nil { calculate() }
         }
         .onChange(of: travelling) { _, active in homeTripActive?.wrappedValue = active }
+        // Al volver a la app se pide una ubicación nueva y, sin destino, el mapa vuelve a centrarse en ti.
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, !travelling else { return }
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--ui-testing") { return }
+            #endif
+            centeredOnLocation = destination != nil
+            location.request(continuously: true)
+        }
+        .onChange(of: mapReady) { _, ready in
+            if ready, !travelling, destination == nil, let point = location.point { centerHome(on: point, close: true) }
+        }
         .onReceive(requests.objectWillChange) { _ in Task { @MainActor in handleRequests() } }
         .task { handleRequests() }
         .task(id: catalog.version) {
@@ -577,7 +601,7 @@ struct TripPlannerView: View {
             }
             if !centeredOnLocation {
                 centeredOnLocation = true
-                if !camera.positionedByUser && destination == nil { centerHome(on: point, close: true) }
+                if !travelling && destination == nil { centerHome(on: point, close: true) }
             }
             if useCurrentOrigin, origin == nil {
                 origin = point
@@ -607,7 +631,8 @@ struct TripPlannerView: View {
         VStack(spacing: 8) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").accessibilityHidden(true)
-                let placeholder = selectingOrigin ? "Buscar origen" : "Buscar destino"
+                let placeholder = savingPlace.map { $0 == .home ? "Busca tu casa" : "Busca tu trabajo" }
+                    ?? (selectingOrigin ? "Buscar origen" : "Buscar destino")
                 TextField(placeholder, text: $query, prompt: Text(placeholder).foregroundStyle(AppDesign.secondaryInk))
                     .frame(minHeight: 44)
                     .focused($searchFocused)
@@ -619,6 +644,7 @@ struct TripPlannerView: View {
                         searchFocused = false
                         searchExpanded = false
                         selectingOrigin = false
+                        savingPlace = nil
                         query = ""
                     }
                     .buttonStyle(AppIconButtonStyle())
@@ -726,7 +752,7 @@ struct TripPlannerView: View {
                 AppResultIcon(icon: icon, tint: AppDesign.primaryInk,
                               fill: AppDesign.selectionFill)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(AppDesign.subtitle).foregroundStyle(.primary).lineLimit(1)
+                    Text(title).font(AppDesign.subtitle).foregroundStyle(.primary).lineLimit(2)
                     if let subtitle {
                         Text(subtitle).font(AppDesign.note).foregroundStyle(AppDesign.secondaryInk).lineLimit(1)
                     }
@@ -749,20 +775,6 @@ struct TripPlannerView: View {
         VStack(alignment: .leading, spacing: 10) {
             if let destination {
                 AppPanelHeading(title: "Tu trayecto") {
-                    HStack(spacing: 0) {
-                    Menu {
-                        ForEach(SavedPlaceKind.allCases) { kind in
-                            Button("Guardar como " + kind.title, systemImage: kind.symbol) {
-                                savedPlacesData = SavedPlaces.setting(SavedPlace(name: destinationName, latitude: destination.latitude,
-                                                                                 longitude: destination.longitude), for: kind, in: savedPlacesData)
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "plus.circle").frame(width: 44, height: 44)
-                    }
-                    .foregroundStyle(AppDesign.primaryInk)
-                    .accessibilityLabel("Guardar este destino")
-                    .accessibilityIdentifier("home-save-place")
                     Button("Quitar destino", systemImage: "xmark") {
                         invalidate()
                         cancelPlaceLookup()
@@ -779,7 +791,6 @@ struct TripPlannerView: View {
                         requiredRouteName = nil
                     }
                     .buttonStyle(AppIconButtonStyle())
-                    }
                 }
                 VStack(spacing: 0) {
                     Button {
@@ -800,6 +811,7 @@ struct TripPlannerView: View {
                 .padding(.horizontal, 10)
                 .appCard()
 
+                saveDestinationRow(destination)
                 if let requiredRouteName { requiredRouteChip(requiredRouteName) }
                 if !useCurrentOrigin, let current = location.point, current != destination {
                     Button("Usar mi ubicación") {
@@ -822,8 +834,8 @@ struct TripPlannerView: View {
                 if let trip {
                     homeItineraryCard(trip)
                         .transition(homeTransition)
-                    itineraryOptions(current: trip)
                     departureRow
+                    itineraryOptions(current: trip)
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Etapas").font(AppDesign.subtitle).foregroundStyle(AppDesign.secondaryInk)
                             .accessibilityAddTraits(.isHeader)
@@ -844,6 +856,52 @@ struct TripPlannerView: View {
                 } else {
                     recentList
                 }
+            }
+        }
+    }
+
+    /// Nombre corto de las rutas del viaje («CUIT», «R1 + CAM»).
+    static func routeLabel(_ trip: PlannedTrip) -> String? {
+        let names = trip.legs.compactMap { leg -> String? in
+            if case .ride(let service, _) = leg { return service.shortName.count <= 12 ? service.shortName : nil }
+            return nil
+        }
+        return names.isEmpty ? nil : names.joined(separator: " + ")
+    }
+
+    private func showToast(_ text: String) {
+        withAnimation(homeMotion) { toast = text }
+        Task {
+            try? await Task.sleep(for: .seconds(2.5))
+            withAnimation(homeMotion) { if toast == text { toast = nil } }
+        }
+    }
+
+    /// «Guardar como Casa / Trabajo» visible bajo el destino (antes un ⊕ difícil de entender).
+    @ViewBuilder private func saveDestinationRow(_ point: GeoPoint) -> some View {
+        let saved = savedPlaces
+        let missing = SavedPlaceKind.allCases.filter { kind in
+            saved[kind].map { $0.point.distance(to: point) > 60 } ?? true
+        }
+        if !travelling, !missing.isEmpty, !SavedPlaceKind.allCases.contains(where: { $0.title == destinationName }) {
+            HStack(spacing: 8) {
+                ForEach(missing) { kind in
+                    Button {
+                        savedPlacesData = SavedPlaces.setting(SavedPlace(name: destinationName, latitude: point.latitude,
+                                                                         longitude: point.longitude), for: kind, in: savedPlacesData)
+                        showToast(kind == .home ? "Casa guardada" : "Trabajo guardado")
+                    } label: {
+                        Label("Guardar como " + kind.title, systemImage: kind.symbol)
+                            .font(AppDesign.note.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 36)
+                            .background(AppDesign.selectionFill, in: Capsule())
+                    }
+                    .buttonStyle(AppPressStyle())
+                    .foregroundStyle(AppDesign.primaryInk)
+                    .accessibilityIdentifier("home-save-" + kind.rawValue)
+                }
+                Spacer(minLength: 0)
             }
         }
     }
@@ -930,10 +988,10 @@ struct TripPlannerView: View {
     @ViewBuilder private func itineraryOptions(current: PlannedTrip) -> some View {
         let options: [(title: String, trip: PlannedTrip)] = [
             recommended.map { ("Recomendada", $0) },
-            alternative.map { ("Otra ruta", $0) },
+            alternative.map { (Self.routeLabel($0) ?? "Otra ruta", $0) },
             walkOnly.map { ("A pie", $0) },
         ].compactMap { $0 }
-        if options.count > 1 {
+        if options.count > 1 || searchingAlternative {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(Array(options.enumerated()), id: \.offset) { item in
@@ -965,6 +1023,18 @@ struct TripPlannerView: View {
                         .buttonStyle(AppPressStyle())
                         .accessibilityAddTraits(selected ? .isSelected : [])
                         .accessibilityIdentifier("trip-option-\(item.offset)")
+                    }
+                    // Lugar reservado mientras se busca otra ruta: el panel no salta cuando aparece.
+                    if searchingAlternative && alternative == nil {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Otra ruta").font(AppDesign.note).foregroundStyle(AppDesign.secondaryInk)
+                            ProgressView().controlSize(.small).frame(height: 26)
+                            Text("Buscando…").font(AppDesign.note).foregroundStyle(AppDesign.secondaryInk)
+                        }
+                        .padding(12)
+                        .frame(minWidth: 116, alignment: .leading)
+                        .appCard()
+                        .accessibilityElement(children: .combine)
                     }
                 }
             }
@@ -1058,7 +1128,7 @@ struct TripPlannerView: View {
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("--ui-testing") && !arguments.contains("--recents") { return [] }
         #endif
-        return RecentDestinations.decode(recentData)
+        return RecentDestinations.decode(recentData).filter { !["Casa", "Trabajo"].contains($0.name) }
     }
 
     /// Destinos recientes: el atajo principal del panel cuando aún no hay destino.
@@ -1166,8 +1236,9 @@ struct TripPlannerView: View {
     }
 
     private func rememberDestination() {
+        // Casa y Trabajo ya tienen su atajo: no se repiten en Recientes.
         guard let destination, !travelling,
-              !["", "Buscando dirección…", "Ubicación sin dirección", "Punto de destino"].contains(destinationName) else { return }
+              !["", "Buscando dirección…", "Ubicación sin dirección", "Punto de destino", "Casa", "Trabajo"].contains(destinationName) else { return }
         #if DEBUG
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("--ui-testing") && !arguments.contains("--recents") { return }
@@ -1307,9 +1378,18 @@ struct TripPlannerView: View {
 
     private func chooseHomePoint(_ point: GeoPoint, name: String) {
         if let kind = savingPlace {
+            // Solo se guarda el lugar: no se planea un viaje hacia él.
             savingPlace = nil
             savedPlacesData = SavedPlaces.setting(SavedPlace(name: name, latitude: point.latitude, longitude: point.longitude),
                                                   for: kind, in: savedPlacesData)
+            search?.cancel()
+            searchFocused = false
+            searchExpanded = false
+            query = ""
+            places = []
+            searchMessage = ""
+            showToast(kind == .home ? "Casa guardada" : "Trabajo guardado")
+            return
         }
         let pickingOrigin = selectingOrigin
         cancelPlaceLookup()
@@ -1452,6 +1532,7 @@ struct TripPlannerView: View {
         recommended = nil
         alternative = nil
         walkOnly = nil
+        searchingAlternative = false
         showingAlternative = false
         let cancelledPlanner = planner
         Task { await cancelledPlanner?.cancel() }
@@ -1528,7 +1609,7 @@ struct TripPlannerView: View {
     }
 
     private func showPoints(_ points: [GeoPoint]) {
-        if let position = AppDesign.routeCamera(points, padding: 1.8) {
+        if let position = AppDesign.routeCamera(points, padding: 2.1) {
             withAnimation(homeMotion) { camera = position }
         }
     }
@@ -1600,15 +1681,21 @@ struct TripPlannerView: View {
         guard !routeIDs.isEmpty else { return }
         recommended = result
         alternativeTask?.cancel()
+        searchingAlternative = true
         alternativeTask = Task {
+            defer { if !Task.isCancelled { searchingAlternative = false } }
             let network = currentNetwork()
             let services = network.services.filter { !routeIDs.contains($0.catalogRouteID ?? $0.id) }
             let options = TripPlanner(network: .init(version: network.version, services: services),
                                       provider: AppleTripWalkingProvider(), transferCache: transferCache)
             if case .found(let candidate)? = try? await options.searchContinuously(
                 from: origin, to: destination, timeout: .seconds(35)
-            ), !Task.isCancelled, candidate.legs.contains(where: { if case .ride = $0 { return true }; return false }) {
-                alternative = candidate
+            ), !Task.isCancelled, candidate.legs.contains(where: { if case .ride = $0 { return true }; return false }),
+               // Solo si de verdad es distinta: otra ruta y no el mismo tiempo y caminata.
+               Self.routeLabel(candidate) != Self.routeLabel(result),
+               abs((candidate.duration ?? 0) - (result.duration ?? 0)) >= 60
+                || abs(candidate.walkingMeters - result.walkingMeters) >= 100 {
+                withAnimation(homeMotion) { alternative = candidate }
             }
         }
     }

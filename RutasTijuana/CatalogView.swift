@@ -389,9 +389,9 @@ struct CatalogView: View {
     private func favoritesContent(_ catalog: RouteCatalog) -> some View {
         VStack(spacing: 0) {
             AppPanelHeading(title: "Favoritos") {
-                Button { listName = ""; showingLists = true } label: { routeTool("bookmark") }
-                    .buttonStyle(AppPressStyle())
-                    .accessibilityLabel("Mis listas")
+                Button("Mis listas", systemImage: "bookmark") { listName = ""; showingLists = true }
+                    .buttonStyle(AppIconButtonStyle())
+                    .foregroundStyle(AppDesign.primaryInk)
                     .accessibilityIdentifier("favorites-lists")
             }
                 .padding(.horizontal, 14).padding(.top, 8)

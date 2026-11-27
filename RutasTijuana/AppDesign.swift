@@ -208,7 +208,8 @@ struct AppPanelHeading<Trailing: View>: View {
         Text(title)
             .font(AppDesign.type(21, relativeTo: .title2, weight: .semibold).bold())
             .multilineTextAlignment(centered ? .center : .leading)
-            .fixedSize(horizontal: false, vertical: true)
+            .lineLimit(2)
+            .minimumScaleFactor(0.7)
             .padding(.leading, sideWidth)
             .padding(.trailing, centered ? sideWidth : 12)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: centered ? .center : .leading)
@@ -372,7 +373,7 @@ struct AppDock: View {
         .padding(3)
         .appGlass(in: Capsule(), dark: true)
         .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
-        .padding(.horizontal, textSize.isAccessibilitySize ? 10 : 32)
+        .padding(.horizontal, textSize.isAccessibilitySize ? 14 : 32)
         .padding(.vertical, 6)
         .sensoryFeedback(.selection, trigger: selection)
         .accessibilityElement(children: .contain)
@@ -436,7 +437,9 @@ private struct DockCaption: UIViewRepresentable {
         let label = UILabel()
         label.textColor = .white
         label.textAlignment = .center
-        label.numberOfLines = 0
+        label.numberOfLines = 1
+        label.adjustsFontSizeToFitWidth = true
+        label.minimumScaleFactor = 0.6
         label.adjustsFontForContentSizeCategory = true
         label.isAccessibilityElement = false
         return label
