@@ -58,6 +58,8 @@ extension MKPolyline {
     var onDenied: (() -> Void)?
     private let manager = CLLocationManager()
     private var background: CLBackgroundActivitySession?
+    /// iOS 18: mientras dura la guía, el sistema mantiene el permiso y pide ubicación precisa si está en aproximada.
+    private var service: CLServiceSession?
     private var active = false
     override init() {
         super.init()
@@ -70,8 +72,16 @@ extension MKPolyline {
         manager.activityType = .otherNavigation
         manager.distanceFilter = 10
     }
+    /// A pie: actualizaciones más finas para seguir la caminata hasta la parada.
+    func walkingMode() {
+        manager.activityType = .fitness
+        manager.distanceFilter = 5
+    }
     func start() {
         active = true
+        if service == nil {
+            service = CLServiceSession(authorization: .whenInUse, fullAccuracyPurposeKey: "WalkingNavigation")
+        }
         if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() }
         else { authorize() }
     }
@@ -99,6 +109,7 @@ extension MKPolyline {
         manager.stopUpdatingLocation()
         manager.allowsBackgroundLocationUpdates = false
         background?.invalidate(); background = nil
+        service?.invalidate(); service = nil
     }
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) { authorize() }
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {

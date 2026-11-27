@@ -423,6 +423,40 @@ final class SyntheticTripWalkingProvider: TripWalkingProvider {
     }
 }
 
+/// Como MapKit: el camino empieza y termina en la calle más cercana, a ~100 m del punto pedido.
+@MainActor
+final class SnappingTripWalkingProvider: TripWalkingProvider {
+    func route(from: GeoPoint, to: GeoPoint) async throws -> WalkingRoute? {
+        guard from.distance(to: to) < 1_500 else { return nil }
+        let start = GeoPoint(latitude: from.latitude + 0.0009, longitude: from.longitude)
+        let end = GeoPoint(latitude: to.latitude + 0.0009, longitude: to.longitude)
+        return WalkingRoute(points: [start, end], steps: [WalkingStep(instruction: "Sigue", endDistance: start.distance(to: end))], duration: 60)
+    }
+}
+
+@MainActor
+func testSnappedWalkingRoutes() async throws {
+    let stops = (0..<2).map { TransitStop(id: "snap-\($0)", name: "Snap \($0)",
+        point: GeoPoint(latitude: 32 + Double($0) * 0.02, longitude: -117)) }
+    let network = TripNetwork(version: "snap", services: [
+        TripService(id: "line", name: "Line", direction: nil, stops: stops, circular: false)])
+    let origin = GeoPoint(latitude: 32, longitude: -117.004), destination = GeoPoint(latitude: 32.02, longitude: -116.996)
+    let planner = TripPlanner(network: network, provider: SnappingTripWalkingProvider())
+    var result = try await planner.search(from: origin, to: destination)
+    var batches = 0
+    while case .paused = result {
+        batches += 1
+        check(batches < 30, "Snapped search completes")
+        result = try await planner.search(from: origin, to: destination)
+    }
+    guard case .found(let trip) = result, case .walk(_, _, let first)? = trip.legs.first else {
+        fatalError("Un camino ajustado a la calle no debe impedir el viaje")
+    }
+    check(first.points.first == origin, "El camino a pie empieza en el punto exacto")
+    check(first.duration > 60, "El tramo añadido suma tiempo a pie")
+    print("Pruebas de caminos ajustados correctas")
+}
+
 @MainActor
 func testTripPlanning() async throws {
     let stops = (0..<3).map { TransitStop(id: "trip-\($0)", name: "Stop \($0)",
@@ -489,6 +523,7 @@ func testTripPlanning() async throws {
     print("Pruebas de planificación correctas")
 }
 try await testTripPlanning()
+try await testSnappedWalkingRoutes()
 
 
 func testTransitProgress() {
@@ -502,11 +537,57 @@ func testTransitProgress() {
         if value?.notifyAlighting == true { notifications += 1 }
     }
     check(notifications == 1, "Alighting notification is emitted once")
-    let later = base.addingTimeInterval(70)
-    let passed = engine.update(.init(point: point(1200), accuracy: 5, timestamp: later), now: later)
+    var passed: TransitRideProgress?
+    for step in 0..<3 {
+        let later = base.addingTimeInterval(70 + Double(step * 3))
+        passed = engine.update(.init(point: point(1200 + Double(step * 10)), accuracy: 5, timestamp: later), now: later)
+        if step == 0 { check(passed?.passedStop == false, "Una sola lectura no basta para avisar que pasaste la parada") }
+    }
     check(passed?.passedStop == true, "Passing the end of the path offers replanning")
+    let later = base.addingTimeInterval(80)
     let stale = engine.update(.init(point: point(1000), accuracy: 100, timestamp: later), now: later)
     check(stale == nil, "Imprecise GPS cannot advance a ride")
+
+    // Aviso por tiempo: en un tramo largo a ~8 m/s avisa a unos 2 min, antes de los 600 m, y una vez «la siguiente».
+    let long = (0...40).map { point(Double($0) * 100) }
+    var ride = TransitProgressEngine(path: long, destination: point(4000))
+    var firstAlert: Double?
+    var nextAlerts = 0
+    var lastSpeed: Double?
+    for index in 0...500 {
+        let meters = min(4000, Double(index) * 8 * 3)
+        let time = base.addingTimeInterval(Double(index * 3))
+        guard let value = ride.update(.init(point: point(meters), accuracy: 5, timestamp: time), now: time) else { continue }
+        if value.notifyAlighting, firstAlert == nil { firstAlert = value.remaining }
+        if value.notifyNext { nextAlerts += 1 }
+        lastSpeed = value.speed
+        if meters >= 4000 { break }
+    }
+    check((firstAlert ?? 0) > 600 && (firstAlert ?? 0) <= 1100, "El aviso llega ~2 min antes, no a 350 m")
+    check(nextAlerts == 1, "«Tu parada es la siguiente» se avisa una vez")
+    check(abs((lastSpeed ?? 0) - 8) < 1, "La velocidad medida sigue a la real")
+    check(abs(TransitProgressEngine.seconds(for: 1000, speed: 10) - 100) < 0.01, "ETA con la velocidad medida")
+    check(TransitProgressEngine.seconds(for: 1000, speed: 0) == 1000 / (TripCost.ridingSpeed * 0.7), "Detenido no dispara la ETA")
+    // Parado al subir: la ETA sigue siendo la esperada, no se duplica.
+    var standing = TransitProgressEngine(path: long, destination: point(4000))
+    var still: TransitRideProgress?
+    for second in stride(from: 0, through: 30, by: 3) {
+        let time = base.addingTimeInterval(Double(second))
+        still = standing.update(.init(point: point(0), accuracy: 5, timestamp: time), now: time)
+    }
+    check(still.map { abs($0.secondsRemaining - $0.remaining / TripCost.ridingSpeed) < 0.5 } == true,
+          "Detenido al subir no cambia la ETA esperada")
+
+    // Desvío: una lectura suelta fuera del trazado no basta; tres en 15 s sí.
+    var detour = TransitProgressEngine(path: long, destination: point(4000))
+    _ = detour.update(.init(point: point(0), accuracy: 5, timestamp: base), now: base)
+    func away(_ seconds: Double) -> TransitRideProgress? {
+        let time = base.addingTimeInterval(seconds)
+        return detour.update(.init(point: .init(latitude: 32 + 100 / 111195, longitude: -117 + 0.001), accuracy: 5, timestamp: time), now: time)
+    }
+    check(away(5)?.offRoute == false, "Una lectura fuera del trazado no es desvío")
+    _ = away(12)
+    check(away(22)?.offRoute == true, "Tres lecturas fuera en 15 s sí son desvío")
     print("Pruebas de seguimiento de transporte correctas")
 }
 testTransitProgress()
@@ -776,7 +857,79 @@ func testTripPresentation() {
     check(abs((walk.distance ?? 0) - a.distance(to: b)) < 1, "Distancia de caminata")
     let trip = PlannedTrip(catalogVersion: "v", legs: [walk, walk], transfers: 0, walkingMeters: 0, exceedsPreferences: false)
     check(trip.duration == 1_200, "Duración total")
+    let ride = TripLeg.ride(service: TripService(id: "r", name: "R", direction: nil, stops: [], circular: false),
+                            stops: [TransitStop(id: "s1", name: "A", point: a, suggested: false),
+                                    TransitStop(id: "s2", name: "B", point: b, suggested: false)])
+    if let rideTime = ride.duration {
+        let mixed = PlannedTrip(catalogVersion: "v", legs: [walk, ride], transfers: 0, walkingMeters: 0, exceedsPreferences: false)
+        check(mixed.duration == 600 + rideTime + TripCost.boardingWait, "La espera en la parada cuenta en la duración")
+        check(walk.wait == 0 && ride.wait == TripCost.boardingWait, "Solo se espera al subir")
+    }
     check(PlannedTrip(catalogVersion: "v", legs: [], transfers: 0, walkingMeters: 0, exceedsPreferences: false).duration == nil, "Sin etapas no hay duración")
+    // Datos publicados que usa el viaje: pasaje, horario, sentido, código y vehículo.
+    check(Fare.parse("Tarifa: $16.00 M.N") == 16 && Fare.parse("Estudiantes: $8.00 M.N") == nil && Fare.parse("Pendiente") == nil, "Pasaje general")
+    check(Fare.text(16) == "$16" && Fare.text(12.5) == "$12.50", "Formato del pasaje")
+    check(ServiceHours.parse("5am-10pm") == ServiceHours(open: 300, close: 1320), "Horario simple")
+    check(ServiceHours.parse("3:30 a.m. a 10:30 p.m.") == ServiceHours(open: 210, close: 1350), "Horario con puntos y «a»")
+    check(ServiceHours.parse("5:30a.m - 8:00") == ServiceHours(open: 330, close: 1200), "Cierre sin marca es por la tarde")
+    let overnight = ServiceHours.parse("4:30a.m - 2:00a.m")
+    check(overnight == ServiceHours(open: 270, close: 120) && overnight!.contains(minute: 60) && !overnight!.contains(minute: 200), "Horario que cruza medianoche")
+    check(ServiceHours.parse("Pendiente") == nil, "Horario sin datos")
+    var coded = TripService(id: "c", name: "Centro - Aeropuerto", direction: "Centro → Aeropuerto → Módulos", stops: [], circular: false)
+    coded.code = "CAM"; coded.group = "Calafias Rojas"; coded.vehicle = "blanco con rojo"; coded.fare = 16
+    coded.hours = ServiceHours(open: 300, close: 1320)
+    check(coded.shortName == "CAM" && coded.heading == "Módulos" && coded.vehicleHint == "Calafias Rojas · blanco con rojo", "Código, sentido y vehículo")
+    let paid = PlannedTrip(catalogVersion: "v", legs: [.ride(service: coded, stops: [TransitStop(id: "p1", name: "A", point: a),
+        TransitStop(id: "p2", name: "B", point: b)])], transfers: 0, walkingMeters: 0, exceedsPreferences: false)
+    check(paid.fare == 16 && paid.summary == "Sin transbordos · sin caminar · $16", "Pasaje total en el resumen")
+    let calendar = Calendar.current
+    let night = calendar.date(bySettingHour: 23, minute: 30, second: 0, of: Date())!
+    let late = calendar.date(bySettingHour: 21, minute: 40, second: 0, of: Date())!
+    let noonTime = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: Date())!
+    check(paid.scheduleNotice(at: night)?.contains("opera de 5:00–22:00") == true, "Aviso fuera de horario")
+    check(paid.scheduleNotice(at: late)?.contains("deja de pasar a las 22:00") == true, "Aviso de cierre próximo")
+    check(paid.scheduleNotice(at: noonTime) == nil, "Sin aviso en horario")
+
+    // Aprendizaje: velocidad real por ruta, familiaridad y ritmo a pie, acotados.
+    let learned = RouteLearning(defaults: UserDefaults(suiteName: "learn-\(UUID().uuidString)")!)
+    learned.recordRide(meters: 6000, seconds: 600, route: "r9")
+    check(learned.speed(for: "r9") == (10 + TripCost.ridingSpeed) / 2 && learned.familiarity(for: "r9") == 1, "Velocidad y uso aprendidos")
+    learned.recordRide(meters: 100, seconds: 10, route: "r9")
+    check(learned.familiarity(for: "r9") == 1, "Tramos demasiado cortos no cuentan")
+    check(learned.fastestSpeed >= learned.speed(for: "r9"), "La estimación usa la velocidad más alta")
+    learned.recordWalk(expected: 600, actual: 480)
+    check(learned.walkingPace < 1 && learned.walkingPace > 0.9, "Ritmo a pie aprendido poco a poco")
+
+    // Esperas aprendidas: se mezclan con la típica, se acotan y se ignoran valores absurdos.
+    let defaults = UserDefaults(suiteName: "waits-\(UUID().uuidString)")!
+    let waits = RouteLearning(defaults: defaults)
+    check(waits.wait(for: "r1") == TripCost.boardingWait, "Sin historial se usa la espera típica")
+    waits.record(600, for: "r1")
+    check(waits.wait(for: "r1") == (600 + TripCost.boardingWait) / 2, "La primera espera se mezcla con la típica")
+    waits.record(5, for: "r1")
+    waits.record(9_000, for: "r1")
+    check(waits.wait(for: "r1") == (600 + TripCost.boardingWait) / 2, "Esperas absurdas no cuentan")
+    check(RouteLearning(defaults: defaults).wait(for: "r1") == waits.wait(for: "r1"), "El historial persiste")
+
+    // Viaje guardado: ida y vuelta completa, paradas sugeridas incluidas, y caduca a las 6 h.
+    let suggestedStop = TransitStop(id: "s-sug", name: "Sugerida", point: b, suggested: true)
+    let saved = PlannedTrip(catalogVersion: "v", legs: [walk, .ride(service: TripService(id: "r", name: "R1: Centro", direction: nil,
+        stops: [], circular: false), stops: [TransitStop(id: "s1", name: "A", point: a), suggestedStop])],
+        transfers: 0, walkingMeters: 100, exceedsPreferences: false)
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("trip-\(UUID().uuidString).json")
+    let now = Date()
+    TripSnapshot.save(.init(trip: saved, index: 1, aboard: true, destinationName: "Centro", savedAt: now), to: file)
+    let loaded = TripSnapshot.load(from: file, now: now.addingTimeInterval(60))
+    check(loaded?.index == 1 && loaded?.aboard == true && loaded?.destinationName == "Centro", "El viaje se retoma en la misma etapa")
+    if case .ride(_, let stops)? = loaded?.restoredTrip.legs.last {
+        check(stops.last?.suggested == true && stops.first?.suggested == false, "Las paradas sugeridas se conservan")
+    } else { check(false, "El tramo a bordo se restaura") }
+    if case .walk(_, _, let route)? = loaded?.restoredTrip.legs.first {
+        check(route.duration == 600 && abs(route.length - a.distance(to: b)) < 1, "La caminata se restaura completa")
+    } else { check(false, "La caminata se restaura") }
+    check(TripSnapshot.load(from: file, now: now.addingTimeInterval(7 * 3600)) == nil, "Un viaje de hace horas no se retoma")
+    TripSnapshot.clear(at: file)
+    check(TripSnapshot.load(from: file, now: now) == nil, "Al terminar el viaje se borra")
     print("Pruebas de presentación del trayecto correctas")
 }
 testTripPresentation()

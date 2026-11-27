@@ -145,6 +145,53 @@ struct TripActionButton: View {
     }
 }
 
+/// Trazos del itinerario ya calculados. Al desplazar el mapa SwiftUI redibuja Inicio en cada cuadro;
+/// recalcular los tramos del recorrido en cada uno saturaba la CPU y la memoria.
+struct TripOverlay {
+    let index: Int
+    let walk: Bool
+    let coordinates: [CLLocationCoordinate2D]
+    /// Partes del recorrido completo si no se pudo recortar el tramo.
+    let fallback: [[CLLocationCoordinate2D]]
+    let boarding: TransitStop?
+    let alighting: TransitStop?
+}
+
+@MainActor final class TripOverlayCache {
+    private var key = ""
+    private var cached: [TripOverlay] = []
+    private(set) var badge: CLLocationCoordinate2D?
+
+    func overlays(for trip: PlannedTrip) -> [TripOverlay] {
+        let signature = trip.catalogVersion + "|" + trip.legs.map { leg -> String in
+            switch leg {
+            case .walk(let from, let to, let route): "w\(from.latitude),\(from.longitude),\(to.latitude),\(to.longitude),\(route.points.count)"
+            case .ride(let service, let stops): "r" + service.id + stops.map(\.id).joined(separator: ",")
+            }
+        }.joined(separator: ";")
+        guard signature != key else { return cached }
+        key = signature
+        badge = nil
+        cached = trip.legs.enumerated().map { item in
+            func points(_ list: [GeoPoint]) -> [CLLocationCoordinate2D] { list.map { .init(latitude: $0.latitude, longitude: $0.longitude) } }
+            switch item.element {
+            case .walk(_, _, let route):
+                return TripOverlay(index: item.offset, walk: true, coordinates: points(route.points), fallback: [], boarding: nil, alighting: nil)
+            case .ride(let service, let stops):
+                let path = service.section(through: stops) ?? []
+                if badge == nil, !path.isEmpty {
+                    let middle = path[path.count / 2]
+                    badge = .init(latitude: middle.latitude, longitude: middle.longitude)
+                }
+                return TripOverlay(index: item.offset, walk: false, coordinates: points(path),
+                                   fallback: path.isEmpty ? service.geometry.map(points) : [],
+                                   boarding: stops.first, alighting: stops.last)
+            }
+        }
+        return cached
+    }
+}
+
 struct TripPlannerView: View {
 
     let catalog: RouteCatalog
@@ -169,6 +216,9 @@ struct TripPlannerView: View {
 
     @State private var homePanelHeight: HomePanelHeight = .regular
     @State private var homePanelDrag: CGFloat = 0
+    @State private var stableBottomInset: CGFloat = 0
+    @State private var overlayCache = TripOverlayCache()
+    @AppStorage(RecentDestinations.key) private var recentData = Data()
     @State private var homeFeature: MapFeature?
     @State private var lastFeatureTap = Date.distantPast
     @State private var homeMapTap: Task<Void, Never>?
@@ -197,9 +247,15 @@ struct TripPlannerView: View {
     @State private var places: [MKMapItem] = []
     @State private var message = ""
     @State private var transferCache = TripTransferCache()
+    /// Red de recorridos de la versión actual del catálogo; se arma una vez y la comparten itinerario y alternativa.
+    @State private var cachedNetwork: TripNetwork?
     @State private var planner: TripPlanner?
     @State private var plannedVersion: String?
     @State private var trip: PlannedTrip?
+    /// Viaje en curso recuperado del disco (iOS cerró la app en segundo plano).
+    @State private var resumeSnapshot: TripSnapshot?
+    /// Aviso visible al retomar un viaje guardado («Retomamos tu viaje a X»).
+    @State private var restoredNotice: String?
     @State private var selectedLegIndex: Int?
     @State private var working = false
     @State private var paused = false
@@ -250,21 +306,22 @@ struct TripPlannerView: View {
     private var homeMap: some View {
         GeometryReader { geometry in
             let regularHeight = geometry.size.height * 0.54
+            let idleHeight: CGFloat = recents.isEmpty ? 96 : 112 + CGFloat(recents.count) * 57
             let panelHeight = travelling || trip != nil || textSize.isAccessibilitySize
                 ? regularHeight
-                : min(regularHeight, destination == nil ? 96 : working || !message.isEmpty ? 250 : 210)
+                : min(regularHeight, destination == nil ? idleHeight : working || !message.isEmpty ? 250 : 210)
             let canExpand = travelling || destination != nil
-            let tallHeight = canExpand ? max(panelHeight, min(geometry.size.height * 0.80, geometry.size.height - 110)) : panelHeight
+            let tallHeight = canExpand ? max(panelHeight, min(geometry.size.height * 0.78, geometry.size.height - 170)) : panelHeight
             let height = switch homePanelHeight {
             case .collapsed: CGFloat(44)
             case .regular: panelHeight
             case .expanded: tallHeight
             }
             let visibleHeight = min(tallHeight, max(44, height - homePanelDrag))
+            // Con el teclado abierto el área segura incluye su altura; se conserva la de sin teclado (dock y borde).
+            let bottomInset = searchFocused && stableBottomInset > 0 ? stableBottomInset : geometry.safeAreaInsets.bottom
             VStack(spacing: 0) {
-                Text("Rutas Tijuana")
-                    .font(AppDesign.type(17, relativeTo: .headline, weight: .semibold))
-                    .foregroundStyle(.white)
+                AppBrandTitle()
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .padding(.bottom, 10)
                     .background { AppDesign.header.ignoresSafeArea(edges: .top) }
@@ -278,8 +335,14 @@ struct TripPlannerView: View {
                     }
                     .mapStyle(.standard(elevation: .flat))
                     .safeAreaPadding(.top, travelling ? 0 : 64)
-                    .safeAreaPadding(.bottom, visibleHeight + geometry.safeAreaInsets.bottom)
+                    // El margen sigue la altura en reposo del panel (no el dedo): «Mapas · Aviso legal» queda siempre
+                    // justo encima del panel y el mapa no tiembla mientras se arrastra.
+                    // Al expandir, el mapa no se reencuadra (como en Apple Maps): el margen no pasa de la altura media.
+                    .safeAreaPadding(.bottom, min(height, panelHeight) + bottomInset)
                     .accessibilityLabel("Mapa de Tijuana")
+                    .onChange(of: geometry.safeAreaInsets.bottom, initial: true) { _, inset in
+                        if !searchFocused { stableBottomInset = inset }
+                    }
                     .onTapGesture { position in
                         guard !travelling, let coordinate = proxy.convert(position, from: .local) else { return }
                         homeMapTap?.cancel()
@@ -296,13 +359,10 @@ struct TripPlannerView: View {
                         homeFeature = nil
                         markHomeCoordinate(feature.coordinate, label: feature.title)
                     }
-                    .overlay(alignment: .top) {
-                        if !travelling { homeSearch.padding(14).transition(homeTransition) }
-                    }
                     .overlay(alignment: .bottomTrailing) {
                         if let point = location.point {
                             Button {
-                                centerHome(on: point)
+                                centerHome(on: point, close: true)
                             } label: {
                                 Image(systemName: "location.fill")
                                     .frame(width: 44, height: 44)
@@ -310,19 +370,21 @@ struct TripPlannerView: View {
                             }
                             .accessibilityLabel("Centrar en mi ubicación")
                             .padding(12)
-                            .padding(.bottom, visibleHeight + geometry.safeAreaInsets.bottom)
+                            .padding(.bottom, visibleHeight + bottomInset)
                             .transition(reduceMotion ? .identity : .opacity)
                         }
                     }
                     .animation(homeMotion, value: location.point != nil)
                 }
-                .ignoresSafeArea(.container, edges: .bottom)
+                .ignoresSafeArea([.container, .keyboard], edges: .bottom)
                 VStack(spacing: 0) {
                     Button {
                         resizeHomePanel(up: homePanelHeight == .collapsed, canExpand: canExpand)
                     } label: {
-                        Capsule().fill(.secondary.opacity(0.55))
-                            .frame(width: 34, height: 5)
+                        // Mientras se arrastra, el asa toma el acento lila.
+                        Capsule().fill(homePanelDrag == 0 ? AnyShapeStyle(.secondary.opacity(0.55)) : AnyShapeStyle(AppDesign.accent))
+                            .frame(width: homePanelDrag == 0 ? 34 : 44, height: 5)
+                            .animation(reduceMotion ? nil : AppDesign.selectionMotion, value: homePanelDrag == 0)
                             .frame(maxWidth: .infinity, minHeight: 40)
                             .contentShape(Rectangle())
                     }
@@ -349,7 +411,7 @@ struct TripPlannerView: View {
                             }
                         })
                     if travelling, let trip {
-                        TripTravelView(trip: trip, destinationName: destinationName, onReplan: { point in
+                        TripTravelView(trip: trip, destinationName: destinationName, resume: resumeSnapshot, onReplan: { point in
                             travelling = false
                             useCurrentOrigin = false
                             origin = point
@@ -362,6 +424,12 @@ struct TripPlannerView: View {
                             destination = nil
                             destinationName = ""
                             homePanelHeight = .regular
+                            // Al terminar se vuelve al punto de partida normal: tu ubicación (no el origen del viaje anterior).
+                            resumeSnapshot = nil
+                            restoredNotice = nil
+                            useCurrentOrigin = true
+                            origin = location.point
+                            originName = location.point == nil ? "" : "Mi ubicación"
                         }, onStageChange: { index in
                             homeTripActive?.wrappedValue = trip.legs.indices.contains(index)
                             if trip.legs.indices.contains(index) {
@@ -392,15 +460,27 @@ struct TripPlannerView: View {
                 .clipped()
                 .contentShape(Rectangle())
                 .background { AppDesign.glassPanel().ignoresSafeArea(.container, edges: .bottom) }
+                // Como en Apple Maps, el panel se queda detrás del teclado; los resultados van bajo la barra de búsqueda.
+                .ignoresSafeArea(.keyboard, edges: .bottom)
                 }
+                // La búsqueda va sobre el conjunto, no dentro del mapa: el mapa cambia su área segura con el panel
+                // y el teclado, y eso separaba el fondo de la barra de su contenido.
+                .overlay(alignment: .top) {
+                    if !travelling { homeSearch.padding(14).transition(homeTransition) }
+                    else if restoredNotice != nil { restoredBanner.transition(homeTransition) }
+                }
+                .ignoresSafeArea(.keyboard, edges: .bottom)
             }
+            // El teclado no encoge el mapa: así no salta ni se aleja al abrir la búsqueda.
+            .ignoresSafeArea(.keyboard, edges: .bottom)
             .animation(homeMotion, value: travelling)
             .animation(homeMotion, value: destination != nil)
             .animation(homeMotion, value: trip != nil)
             .animation(homeMotion, value: working)
         }
-        .tint(AppDesign.primary)
+        .tint(AppDesign.primaryInk)
         .onAppear {
+            restoreTrip()
             #if DEBUG
             let arguments = ProcessInfo.processInfo.arguments
             if arguments.contains("--ui-testing") { return }
@@ -409,6 +489,11 @@ struct TripPlannerView: View {
             if !useCurrentOrigin && origin != nil && destination != nil && trip == nil { calculate() }
         }
         .onChange(of: travelling) { _, active in homeTripActive?.wrappedValue = active }
+        .onChange(of: destinationName) { _, _ in rememberDestination() }
+        .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.6), trigger: homePanelHeight)
+        .sensoryFeedback(.selection, trigger: destination)
+        .sensoryFeedback(.success, trigger: trip != nil) { _, ready in ready }
+        .sensoryFeedback(.warning, trigger: message) { _, now in !now.isEmpty }
         .onChange(of: catalog.version, initial: true) { _, _ in
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--capture-catalog"), origin == nil, destination == nil,
@@ -430,7 +515,7 @@ struct TripPlannerView: View {
             }
             if !centeredOnLocation {
                 centeredOnLocation = true
-                if !camera.positionedByUser && destination == nil { centerHome(on: point) }
+                if !camera.positionedByUser && destination == nil { centerHome(on: point, close: true) }
             }
             if useCurrentOrigin, origin == nil {
                 origin = point
@@ -481,34 +566,55 @@ struct TripPlannerView: View {
             .frame(minHeight: 50)
             .contentShape(Rectangle())
             .onTapGesture { searchFocused = true }
-            if searchExpanded && (!places.isEmpty || !searchMessage.isEmpty || searchingPlaces) {
+            if searchExpanded && (!places.isEmpty || !searchMessage.isEmpty || searchingPlaces || showsSearchShortcuts) {
+                Divider().padding(.horizontal, 14)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if searchingPlaces { AppLoadingView(title: "Buscando lugares…", symbol: "magnifyingglass", compact: true) }
-                        if !searchMessage.isEmpty { Text(searchMessage).font(AppDesign.note) }
+                    VStack(alignment: .leading, spacing: 0) {
+                        if searchingPlaces {
+                            AppLoadingView(title: "Buscando lugares…", symbol: "magnifyingglass", compact: true).padding(.vertical, 8)
+                        }
+                        if !searchMessage.isEmpty {
+                            Text(searchMessage).font(AppDesign.explanation).foregroundStyle(AppDesign.secondaryInk)
+                                .frame(maxWidth: .infinity).padding(.vertical, 14)
+                        }
+                        if showsSearchShortcuts {
+                            // Sin texto aún: atajos como en Apple Maps (tu ubicación al elegir origen y los recientes).
+                            if selectingOrigin, let current = location.point {
+                                searchRow(icon: .navigation, title: "Mi ubicación", subtitle: nil, distance: nil,
+                                          identifier: "trip-place-current") {
+                                    useCurrentOrigin = true
+                                    searchFocused = false
+                                    searchExpanded = false
+                                    selectingOrigin = false
+                                    invalidate()
+                                    origin = current
+                                    originName = "Mi ubicación"
+                                    if destination != nil { calculate() }
+                                }
+                            }
+                            ForEach(Array(recents.prefix(4).enumerated()), id: \.element.id) { row in
+                                searchRow(icon: .pin, title: row.element.name, subtitle: "Reciente",
+                                          distance: distanceText(to: row.element.point), identifier: "trip-recent-\(row.offset)") {
+                                    chooseHomePoint(row.element.point, name: row.element.name)
+                                }
+                            }
+                        }
                         ForEach(Array(places.prefix(8).enumerated()), id: \.offset) { row in
                             let item = row.element
-                            Button {
-                                let point = item.placemark.coordinate
-                                chooseHomePoint(.init(latitude: point.latitude, longitude: point.longitude),
-                                                name: item.name ?? "Punto en el mapa")
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.name ?? "Lugar").font(AppDesign.subtitle)
-                                    if let address = item.placemark.title, address != item.name {
-                                        Text(address).font(AppDesign.note)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            let coordinate = item.placemark.coordinate
+                            let point = GeoPoint(latitude: coordinate.latitude, longitude: coordinate.longitude)
+                            searchRow(icon: .pin, title: item.name ?? "Lugar",
+                                      subtitle: item.placemark.title.flatMap { $0 == item.name ? nil : $0 },
+                                      distance: distanceText(to: point), identifier: "trip-place-\(row.offset)") {
+                                chooseHomePoint(point, name: item.name ?? "Punto en el mapa")
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("trip-place-\(row.offset)")
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14).padding(.bottom, 10)
+                    .padding(.horizontal, 8).padding(.vertical, 6)
                 }
-                .frame(height: min(210, CGFloat(max(1, places.count)) * 56))
+                .frame(height: min(300, CGFloat(max(1, searchRowCount)) * 62 + 12))
+                .scrollBounceBehavior(.basedOnSize)
                 .transition(homeTransition)
             }
         }
@@ -531,6 +637,47 @@ struct TripPlannerView: View {
                 if searchExpanded { findPlaces(dismissKeyboard: false) }
             }
         }
+    }
+
+    private var showsSearchShortcuts: Bool {
+        query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && places.isEmpty && !searchingPlaces
+            && (!recents.isEmpty || (selectingOrigin && location.point != nil))
+    }
+
+    private var searchRowCount: Int {
+        if showsSearchShortcuts { return min(4, recents.count) + (selectingOrigin && location.point != nil ? 1 : 0) }
+        return max(places.prefix(8).count, searchingPlaces || !searchMessage.isEmpty ? 1 : 0)
+    }
+
+    private func distanceText(to point: GeoPoint) -> String? {
+        location.point.map { WalkingFormat.distance($0.distance(to: point)) }
+    }
+
+    /// Fila de resultado: icono propio en círculo, nombre, dirección en una línea y distancia a ti.
+    private func searchRow(icon: AppIcon, title: String, subtitle: String?, distance: String?,
+                           identifier: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                AppResultIcon(icon: icon, tint: AppDesign.primaryInk,
+                              fill: AppDesign.selectionFill)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(AppDesign.subtitle).foregroundStyle(.primary).lineLimit(1)
+                    if let subtitle {
+                        Text(subtitle).font(AppDesign.note).foregroundStyle(AppDesign.secondaryInk).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 8)
+                if let distance {
+                    Text(distance).font(AppDesign.note).foregroundStyle(AppDesign.secondaryInk).monospacedDigit()
+                }
+            }
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(AppPressStyle())
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(identifier)
     }
 
     private var homeDetails: some View {
@@ -612,26 +759,145 @@ struct TripPlannerView: View {
                     }
                     .padding(.top, 4)
                 }
-            } else {
+            } else if recents.isEmpty {
                 Text("Elige un destino en el mapa o búscalo arriba.")
                     .font(AppDesign.explanation)
                     .frame(maxWidth: .infinity, alignment: .center)
+            } else {
+                recentList
             }
         }
+    }
+
+    private var recents: [RecentDestination] {
+        #if DEBUG
+        // Las pruebas de interfaz solo ven recientes cuando los piden, para no depender del orden de ejecución.
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--ui-testing") && !arguments.contains("--recents") { return [] }
+        #endif
+        return RecentDestinations.decode(recentData)
+    }
+
+    /// Destinos recientes: el atajo principal del panel cuando aún no hay destino.
+    /// Título centrado como «Tu trayecto» y filas iguales a las de la búsqueda, juntas en una tarjeta.
+    private var recentList: some View {
+        VStack(spacing: 10) {
+            AppPanelHeading(title: "Recientes") { EmptyView() }
+            VStack(spacing: 0) {
+                ForEach(Array(recents.enumerated()), id: \.element.id) { row in
+                    if row.offset > 0 { Divider().padding(.leading, 58) }
+                    searchRow(icon: .pin, title: row.element.name, subtitle: nil,
+                              distance: distanceText(to: row.element.point), identifier: "home-recent-\(row.offset)") {
+                        chooseHomePoint(row.element.point, name: row.element.name)
+                    }
+                    .accessibilityLabel("Ir a " + row.element.name)
+                    .contextMenu {
+                        Button("Quitar de recientes", systemImage: "trash", role: .destructive) {
+                            withAnimation(homeMotion) { recentData = RecentDestinations.removing(row.element, from: recentData) }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+            .appCard()
+        }
+        .transition(homeTransition)
+    }
+
+    /// Si había un viaje en curso al cerrarse la app, se retoma en la misma etapa.
+    private func restoreTrip() {
+        // Solo al abrir la app: si Inicio vuelve a aparecer después, nunca se retoma un viaje por sorpresa.
+        guard !Self.restoreAttempted else { return }
+        Self.restoreAttempted = true
+        guard trip == nil, !travelling else { return }
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--ui-testing") && !arguments.contains("--restore-trip") { return }
+        #endif
+        guard let snapshot = TripSnapshot.load() else { return }
+        let restored = snapshot.restoredTrip
+        func start(_ leg: TripLeg) -> GeoPoint? {
+            switch leg {
+            case .walk(let from, _, _): from
+            case .ride(_, let stops): stops.first?.point
+            }
+        }
+        func end(_ leg: TripLeg) -> GeoPoint? {
+            switch leg {
+            case .walk(_, let to, _): to
+            case .ride(_, let stops): stops.last?.point
+            }
+        }
+        useCurrentOrigin = false
+        origin = restored.legs.first.flatMap(start)
+        destination = restored.legs.last.flatMap(end)
+        originName = "Origen"
+        destinationName = snapshot.destinationName
+        resumeSnapshot = snapshot
+        trip = restored
+        travelling = true
+        restoredNotice = "Retomamos tu viaje a " + snapshot.destinationName
+        if let origin, let destination { showTrip(restored, origin: origin, destination: destination) }
+    }
+
+    @MainActor private static var restoreAttempted = false
+
+    /// Aviso de viaje retomado, arriba del mapa: se puede terminar ahí mismo o se oculta solo.
+    private var restoredBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.uturn.forward.circle.fill").foregroundStyle(AppDesign.primaryInk)
+            Text(restoredNotice ?? "").font(AppDesign.subtitle).lineLimit(2)
+            Spacer(minLength: 4)
+            Button("Terminar") {
+                restoredNotice = nil
+                travelling = false
+                invalidate()
+                destination = nil
+                destinationName = ""
+                resumeSnapshot = nil
+                useCurrentOrigin = true
+                origin = location.point
+                originName = location.point == nil ? "" : "Mi ubicación"
+                TripSnapshot.clear()
+            }
+            .font(AppDesign.subtitle)
+            .accessibilityIdentifier("trip-restored-end")
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 50)
+        .appSearchSurface()
+        .padding(14)
+        .accessibilityIdentifier("trip-restored")
+        .task {
+            try? await Task.sleep(for: .seconds(8))
+            withAnimation(homeMotion) { restoredNotice = nil }
+        }
+    }
+
+    private func rememberDestination() {
+        guard let destination, !travelling,
+              !["", "Buscando dirección…", "Ubicación sin dirección", "Punto de destino"].contains(destinationName) else { return }
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--ui-testing") && !arguments.contains("--recents") { return }
+        #endif
+        recentData = RecentDestinations.adding(
+            RecentDestination(name: destinationName, latitude: destination.latitude, longitude: destination.longitude),
+            to: recentData)
     }
 
     private func endpointRow(_ title: String, caption: String, symbol: String, editable: Bool) -> some View {
         HStack(spacing: 10) {
             Image(systemName: symbol)
                 .font(.body.weight(.semibold))
-                .foregroundStyle(AppDesign.primary)
+                .foregroundStyle(AppDesign.primaryInk)
                 .frame(width: 32, height: 32)
                 .background(AppDesign.selectionFill, in: Circle())
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(caption).font(AppDesign.note).foregroundStyle(AppDesign.secondaryInk)
                 Text(title).font(AppDesign.subtitle)
-                    .foregroundStyle(editable && originName.isEmpty ? AppDesign.primary : .primary)
+                    .foregroundStyle(editable && originName.isEmpty ? AppDesign.primaryInk : .primary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
@@ -651,12 +917,23 @@ struct TripPlannerView: View {
                     .contentTransition(.numericText())
                     .accessibilityIdentifier("trip-result")
                 if let seconds = trip.duration {
-                    Text("Llegada " + WalkingFormat.arrival(after: seconds))
-                        .font(AppDesign.explanation).foregroundStyle(AppDesign.secondaryInk)
+                    TimelineView(.everyMinute) { context in
+                        Text("Llegada " + WalkingFormat.arrival(after: seconds, from: context.date))
+                            .font(AppDesign.explanation).foregroundStyle(AppDesign.secondaryInk)
+                    }
                 }
             }
             TripLegChips(legs: trip.legs)
             Text(trip.summary).font(AppDesign.note).foregroundStyle(AppDesign.secondaryInk)
+            if let notice = trip.scheduleNotice() {
+                Label {
+                    Text(notice).foregroundStyle(AppDesign.secondaryInk)
+                } icon: {
+                    Image(systemName: "clock.badge.exclamationmark").foregroundStyle(AppNoticeTone.caution.accent)
+                }
+                .font(AppDesign.note)
+                .accessibilityIdentifier("trip-schedule")
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -718,10 +995,12 @@ struct TripPlannerView: View {
     }
     #endif
 
-    private func centerHome(on point: GeoPoint) {
+    /// `close` acerca a nivel de calle (tu ubicación); sin él se ve el barrio alrededor del punto.
+    private func centerHome(on point: GeoPoint, close: Bool = false) {
+        let span = close ? MKCoordinateSpan(latitudeDelta: 0.006, longitudeDelta: 0.0075)
+                         : MKCoordinateSpan(latitudeDelta: 0.012, longitudeDelta: 0.015)
         withAnimation(homeMotion) {
-            camera = .region(.init(center: .init(latitude: point.latitude, longitude: point.longitude),
-                                   span: .init(latitudeDelta: 0.025, longitudeDelta: 0.031)))
+            camera = .region(.init(center: .init(latitude: point.latitude, longitude: point.longitude), span: span))
         }
     }
 
@@ -780,8 +1059,10 @@ struct TripPlannerView: View {
                     }
                 }
                 Spacer(minLength: 0)
+                // Con la espera en parada, las etapas suman lo mismo que el total del itinerario.
                 if let seconds = leg.duration {
-                    Text(WalkingFormat.minutes(seconds)).font(AppDesign.subtitle).foregroundStyle(AppDesign.secondaryInk)
+                    Text(WalkingFormat.minutes(seconds + leg.wait)).font(AppDesign.subtitle).foregroundStyle(AppDesign.secondaryInk)
+                        .accessibilityLabel(WalkingFormat.minutes(seconds + leg.wait) + (leg.isWalk ? "" : ", con espera"))
                 }
             }
             .padding(12)
@@ -808,46 +1089,46 @@ struct TripPlannerView: View {
                 .tint(colorScheme == .dark ? .indigo : .black)
         }
         if let trip {
+            let overlays = overlayCache.overlays(for: trip)
             // Durante el viaje el tiempo ya está en el panel; el rótulo taparía paradas.
-            if !travelling, let leg = trip.legs.first(where: {
-                if case .ride = $0 { return true }
-                return false
-            }), case let .ride(service, stops) = leg,
-               let path = service.section(through: stops), !path.isEmpty {
-                let middle = path[path.count / 2]
-                Annotation("Recorrido", coordinate: .init(latitude: middle.latitude, longitude: middle.longitude), anchor: .bottom) {
+            if !travelling, let middle = overlayCache.badge {
+                Annotation("Recorrido", coordinate: middle, anchor: .bottom) {
                     MapRouteBadge(title: estimatedDuration(trip).map { WalkingFormat.duration($0, arrived: false) } ?? "Recorrido",
                                   detail: nil)
                 }
                 .annotationTitles(.hidden)
             }
-            ForEach(Array(trip.legs.enumerated()), id: \.offset) { row in
-                switch row.element {
-                case .walk(_, _, let route):
-                    MapPolyline(coordinates: route.points.map { .init(latitude: $0.latitude, longitude: $0.longitude) })
-                        .stroke(.white.opacity(selectedLegIndex == nil || selectedLegIndex == row.offset ? 1 : 0.4), style: StrokeStyle(lineWidth: selectedLegIndex == row.offset ? 10 : 7, dash: [6, 4]))
-                    MapPolyline(coordinates: route.points.map { .init(latitude: $0.latitude, longitude: $0.longitude) })
-                        .stroke(.blue.opacity(selectedLegIndex == nil || selectedLegIndex == row.offset ? 1 : 0.4), style: StrokeStyle(lineWidth: selectedLegIndex == row.offset ? 7 : 4, dash: [6, 4]))
-                case .ride(let service, let stops):
-                    if let path = service.section(through: stops) {
-                        MapPolyline(coordinates: path.map { .init(latitude: $0.latitude, longitude: $0.longitude) })
-                            .stroke(.white.opacity(selectedLegIndex == nil || selectedLegIndex == row.offset ? 1 : 0.4), style: StrokeStyle(lineWidth: selectedLegIndex == row.offset ? 11 : 9, lineCap: .round, lineJoin: .round))
-                        MapPolyline(coordinates: path.map { .init(latitude: $0.latitude, longitude: $0.longitude) })
-                            .stroke(AppDesign.routeInk.opacity(selectedLegIndex == nil || selectedLegIndex == row.offset ? 1 : 0.4), style: StrokeStyle(lineWidth: selectedLegIndex == row.offset ? 8 : 6, lineCap: .round, lineJoin: .round))
+            ForEach(overlays, id: \.index) { overlay in
+                let emphasis = selectedLegIndex == nil || selectedLegIndex == overlay.index ? 1.0 : 0.4
+                let selected = selectedLegIndex == overlay.index
+                if overlay.walk {
+                    if overlay.coordinates.count > 1 {
+                        MapPolyline(coordinates: overlay.coordinates)
+                            .stroke(.white.opacity(emphasis), style: StrokeStyle(lineWidth: selected ? 10 : 7, dash: [6, 4]))
+                        MapPolyline(coordinates: overlay.coordinates)
+                            .stroke(.blue.opacity(emphasis), style: StrokeStyle(lineWidth: selected ? 7 : 4, dash: [6, 4]))
+                    }
+                } else {
+                    if overlay.coordinates.count > 1 {
+                        MapPolyline(coordinates: overlay.coordinates)
+                            .stroke(.white.opacity(emphasis), style: StrokeStyle(lineWidth: selected ? 11 : 9, lineCap: .round, lineJoin: .round))
+                        MapPolyline(coordinates: overlay.coordinates)
+                            .stroke(AppDesign.routeInk.opacity(emphasis), style: StrokeStyle(lineWidth: selected ? 8 : 6, lineCap: .round, lineJoin: .round))
                     } else {
-                        ForEach(Array(service.geometry.enumerated()), id: \.offset) { part in
-                            MapPolyline(coordinates: part.element.map { .init(latitude: $0.latitude, longitude: $0.longitude) })
-                                .stroke(.gray, lineWidth: 3)
+                        ForEach(Array(overlay.fallback.enumerated()), id: \.offset) { part in
+                            if part.element.count > 1 {
+                                MapPolyline(coordinates: part.element).stroke(.gray, lineWidth: 3)
+                            }
                         }
                     }
-                    if let stop = stops.first, origin.map({ stop.point.distance(to: $0) > 60 }) ?? true {
+                    if let stop = overlay.boarding, origin.map({ stop.point.distance(to: $0) > 60 }) ?? true {
                         Annotation(stop.suggested ? "Subida" : "Sube en " + stop.name,
                                    coordinate: .init(latitude: stop.point.latitude, longitude: stop.point.longitude)) {
                             TransitStopDot(symbol: "bus.fill", fill: AppDesign.primary)
                         }
                         .annotationTitles(.hidden)
                     }
-                    if let stop = stops.last, destination.map({ stop.point.distance(to: $0) > 60 }) ?? true {
+                    if let stop = overlay.alighting, destination.map({ stop.point.distance(to: $0) > 60 }) ?? true {
                         Annotation(stop.suggested ? "Bajada" : "Baja en " + stop.name,
                                    coordinate: .init(latitude: stop.point.latitude, longitude: stop.point.longitude)) {
                             TransitStopDot(symbol: "arrow.down", fill: AppDesign.routeInk)
@@ -949,7 +1230,7 @@ struct TripPlannerView: View {
         }
         if planner == nil || (!paused && plannedVersion != catalog.version) {
             if plannedVersion != catalog.version { trip = nil }
-            planner = TripPlanner(network: .init(catalog: catalog), provider: AppleTripWalkingProvider(), preferences: .init(requiredRouteID: requiredRouteID), transferCache: transferCache)
+            planner = TripPlanner(network: currentNetwork(), provider: AppleTripWalkingProvider(), preferences: .init(requiredRouteID: requiredRouteID), transferCache: transferCache)
             plannedVersion = catalog.version
         }
         guard let activePlanner = planner else { return }
@@ -986,6 +1267,13 @@ struct TripPlannerView: View {
             working = false
         }
     }
+    private func currentNetwork() -> TripNetwork {
+        if let cachedNetwork, cachedNetwork.version == catalog.version { return cachedNetwork }
+        let network = TripNetwork(catalog: catalog)
+        cachedNetwork = network
+        return network
+    }
+
     private func findAlternative(to result: PlannedTrip, origin: GeoPoint, destination: GeoPoint) {
         let routeIDs = Set(result.legs.compactMap { leg -> String? in
             guard case .ride(let service, _) = leg else { return nil }
@@ -995,7 +1283,7 @@ struct TripPlannerView: View {
         recommended = result
         alternativeTask?.cancel()
         alternativeTask = Task {
-            let network = TripNetwork(catalog: catalog)
+            let network = currentNetwork()
             let services = network.services.filter { !routeIDs.contains($0.catalogRouteID ?? $0.id) }
             let options = TripPlanner(network: .init(version: network.version, services: services),
                                       provider: AppleTripWalkingProvider(), transferCache: transferCache)

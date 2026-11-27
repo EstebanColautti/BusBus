@@ -58,7 +58,47 @@ enum RouteAccess {
     private struct Cell: Hashable { let x: Int; let y: Int }
     private struct Segment { let path: Int; let index: Int }
 
-    static func services(_ source: [TripService], origin: GeoPoint, destination: GeoPoint) throws -> [TripService] {
+    /// Parte de la red que no depende del viaje pedido: trazados, cuadrícula y puntos donde se cruzan las rutas.
+    /// Antes se recalculaba en cada búsqueda (la parte más costosa); ahora se guarda por versión de la red.
+    private struct Prepared {
+        let documented: [TripService]
+        let paths: [Path]
+        let grid: [Cell: [Segment]]
+        let scale: Double
+    }
+    private final class Cache: @unchecked Sendable {
+        let lock = NSLock()
+        var entries: [String: Prepared] = [:]
+        var order: [String] = []
+    }
+    private static let cache = Cache()
+
+    private static func key(_ source: [TripService]) -> String {
+        var hasher = Hasher()
+        for service in source {
+            hasher.combine(service.id)
+            hasher.combine(service.stops.count)
+            hasher.combine(service.geometry.count)
+            hasher.combine(service.geometry.first?.count ?? 0)
+        }
+        return "\(source.count):\(hasher.finalize())"
+    }
+
+    private static func prepared(_ source: [TripService]) throws -> Prepared {
+        let key = key(source)
+        cache.lock.lock()
+        if let hit = cache.entries[key] { cache.lock.unlock(); return hit }
+        cache.lock.unlock()
+        let value = try prepare(source)
+        cache.lock.lock()
+        cache.entries[key] = value
+        cache.order.append(key)
+        if cache.order.count > 4 { cache.entries.removeValue(forKey: cache.order.removeFirst()) }
+        cache.lock.unlock()
+        return value
+    }
+
+    private static func prepare(_ source: [TripService]) throws -> Prepared {
         let documented = source.filter { !$0.stops.isEmpty }
         var paths = source.filter { $0.stops.isEmpty }.flatMap { service in
             service.geometry.enumerated().compactMap { index, points -> Path? in
@@ -72,57 +112,34 @@ enum RouteAccess {
                 return Path(service: part, measure: measure)
             }
         }
-        guard !paths.isEmpty else { return documented }
+        guard !paths.isEmpty else { return Prepared(documented: documented, paths: [], grid: [:], scale: 1) }
         let reference = paths.flatMap { $0.measure.points }.reduce(0) { $0 + $1.latitude }
             / Double(paths.reduce(0) { $0 + $1.measure.points.count })
         let scale = cos(reference * .pi / 180) * 111195
-        func cell(_ point: GeoPoint) -> Cell { .init(x: Int(floor(point.longitude * scale / 200)), y: Int(floor(point.latitude * 111195 / 200))) }
-        func add(_ path: Int, _ along: Double, offsets: Bool) {
-            for offset in offsets ? [-25.0, 0, 25] : [0.0] {
-                let value = min(paths[path].measure.length, max(0, along + offset))
-                paths[path].positions.insert(Int((value * 100).rounded()))
-            }
-        }
         var grid: [Cell: [Segment]] = [:]
         for index in paths.indices {
             try Task.checkCancellation()
             let measure = paths[index].measure
-            add(index, 0, offsets: false); add(index, measure.length, offsets: false)
-            for point in [origin, destination] {
-                for along in measure.nearest(point) { add(index, along, offsets: true) }
-            }
-            paths[index].anchors = paths[index].positions
+            insert(&paths[index], 0, offsets: false); insert(&paths[index], measure.length, offsets: false)
             for segment in 0..<measure.points.count - 1 {
-                let a = cell(measure.points[segment]), b = cell(measure.points[segment + 1])
+                let a = cell(measure.points[segment], scale), b = cell(measure.points[segment + 1], scale)
                 guard abs(a.x - b.x) <= 200 && abs(a.y - b.y) <= 200 else { continue }
                 for x in min(a.x, b.x)...max(a.x, b.x) {
                     for y in min(a.y, b.y)...max(a.y, b.y) { grid[.init(x: x, y: y), default: []].append(.init(path: index, index: segment)) }
                 }
             }
         }
-        func connections(at point: GeoPoint, excluding: Int?) -> [Int: (along: Double, meters: Double)] {
-            let center = cell(point)
-            var best: [Int: (along: Double, meters: Double)] = [:]
-            var visited = Set<String>()
-            for x in center.x-2...center.x+2 {
-                for y in center.y-2...center.y+2 {
-                    for segment in grid[.init(x: x, y: y)] ?? [] where segment.path != excluding {
-                        guard visited.insert("\(segment.path):\(segment.index)").inserted else { continue }
-                        let projected = paths[segment.path].measure.projection(point, segment: segment.index)
-                        if projected.meters <= 350, projected.meters < (best[segment.path]?.meters ?? .infinity) {
-                            best[segment.path] = projected
-                        }
-                    }
-                }
-            }
-            return best
-        }
         for service in documented {
             for stop in service.stops {
-                for (path, projection) in connections(at: stop.point, excluding: nil) { add(path, projection.along, offsets: true) }
+                for (path, projection) in connections(at: stop.point, excluding: nil, paths: paths, grid: grid, scale: scale) {
+                    insert(&paths[path], projection.along, offsets: true)
+                }
             }
         }
-        var meetings: [String: (a: Int, from: Double, b: Int, to: Double, meters: Double)] = [:]
+        // Encuentros entre rutas: el mejor por cada tramo de 1,5 km (antes uno solo por par, el más cercano,
+        // aunque las rutas compartieran kilómetros de calle y conviniera transbordar en otro punto).
+        struct Meeting: Hashable { let a: Int; let b: Int; let bucket: Int }
+        var meetings: [Meeting: (from: Double, to: Double, meters: Double)] = [:]
         for index in paths.indices {
             try Task.checkCancellation()
             let measure = paths[index].measure
@@ -131,16 +148,73 @@ enum RouteAccess {
                 if sample % 32 == 0 { try Task.checkCancellation() }
                 let along = measure.length * Double(sample) / Double(count)
                 let point = measure.point(at: along)
-                for (other, projection) in connections(at: point, excluding: index) where other > index {
-                    let key = "\(index):\(other)"
+                for (other, projection) in connections(at: point, excluding: index, paths: paths, grid: grid, scale: scale) where other > index {
+                    let key = Meeting(a: index, b: other, bucket: Int(along / 1500))
                     if projection.meters < (meetings[key]?.meters ?? .infinity) {
-                        meetings[key] = (index, along, other, projection.along, projection.meters)
+                        meetings[key] = (along, projection.along, projection.meters)
                     }
                 }
             }
         }
-        for meeting in meetings.values { add(meeting.a, meeting.from, offsets: meeting.meters <= 2); add(meeting.b, meeting.to, offsets: meeting.meters <= 2) }
-        return documented + paths.map { path in
+        for (key, meeting) in meetings {
+            insert(&paths[key.a], meeting.from, offsets: meeting.meters <= 2)
+            insert(&paths[key.b], meeting.to, offsets: meeting.meters <= 2)
+        }
+        return Prepared(documented: documented, paths: paths, grid: grid, scale: scale)
+    }
+
+    private static func cell(_ point: GeoPoint, _ scale: Double) -> Cell {
+        .init(x: Int(floor(point.longitude * scale / 200)), y: Int(floor(point.latitude * 111195 / 200)))
+    }
+
+    private static func insert(_ path: inout Path, _ along: Double, offsets: Bool) {
+        for offset in offsets ? [-25.0, 0, 25] : [0.0] {
+            let value = min(path.measure.length, max(0, along + offset))
+            path.positions.insert(Int((value * 100).rounded()))
+        }
+    }
+
+    private static func connections(at point: GeoPoint, excluding: Int?, paths: [Path], grid: [Cell: [Segment]],
+                                    scale: Double) -> [Int: (along: Double, meters: Double)] {
+        let center = cell(point, scale)
+        var best: [Int: (along: Double, meters: Double)] = [:]
+        var visited = Set<Int>()
+        for x in center.x-2...center.x+2 {
+            for y in center.y-2...center.y+2 {
+                for segment in grid[.init(x: x, y: y)] ?? [] where segment.path != excluding {
+                    guard visited.insert(segment.path &* 1_000_003 &+ segment.index).inserted else { continue }
+                    let projected = paths[segment.path].measure.projection(point, segment: segment.index)
+                    if projected.meters <= 350, projected.meters < (best[segment.path]?.meters ?? .infinity) {
+                        best[segment.path] = projected
+                    }
+                }
+            }
+        }
+        return best
+    }
+
+    /// Servicios con puntos de acceso: los fijos de la red (cacheados) más los cercanos al origen y al destino de este viaje.
+    static func services(_ source: [TripService], origin: GeoPoint, destination: GeoPoint) throws -> [TripService] {
+        let base = try prepared(source)
+        guard !base.paths.isEmpty else { return base.documented }
+        var paths = base.paths
+        for index in paths.indices {
+            try Task.checkCancellation()
+            paths[index].anchors = []
+            for point in [origin, destination] {
+                for along in paths[index].measure.nearest(point) {
+                    for offset in [-25.0, 0, 25] {
+                        let value = min(paths[index].measure.length, max(0, along + offset))
+                        let position = Int((value * 100).rounded())
+                        paths[index].positions.insert(position)
+                        paths[index].anchors.insert(position)
+                    }
+                }
+            }
+            let measure = paths[index].measure
+            for end in [0.0, measure.length] { paths[index].anchors.insert(Int((end * 100).rounded())) }
+        }
+        return base.documented + paths.map { path in
             var service = path.service
             var selected = path.anchors.sorted()
             for position in path.positions.sorted() where !path.anchors.contains(position) {

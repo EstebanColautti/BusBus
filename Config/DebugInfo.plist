@@ -14,9 +14,11 @@
 	<key>NSLocationTemporaryUsageDescriptionDictionary</key>
 	<dict>
 		<key>WalkingNavigation</key>
-		<string>La ubicación precisa permite guiarte a pie hasta la parada.</string>
+		<string>La ubicación precisa permite guiarte a pie, seguir tu viaje y avisarte justo antes de tu parada.</string>
 	</dict>
 	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
 	<true/>
 	<key>UIBackgroundModes</key>
 	<array>

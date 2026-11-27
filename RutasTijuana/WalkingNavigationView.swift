@@ -8,7 +8,6 @@ struct WalkingNavigationView: View {
     @Environment(\.openAppDestination) private var openAppDestination
     @Environment(\.activeAppDestination) private var activeAppDestination
     @Environment(\.dynamicTypeSize) private var textSize
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var camera: MapCameraPosition = .automatic
     @State private var lastHeading = 0.0

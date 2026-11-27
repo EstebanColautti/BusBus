@@ -9,7 +9,8 @@ struct RutasTijuanaApp: App {
         #if DEBUG
         // Las pruebas de interfaz empiezan sin favoritos ni listas guardadas por ejecuciones anteriores.
         if ProcessInfo.processInfo.arguments.contains("--reset-saved-data") {
-            for key in ["favorite-routes", "route-lists"] { UserDefaults.standard.removeObject(forKey: key) }
+            for key in ["favorite-routes", "route-lists", RecentDestinations.key] + RouteLearning.keys { UserDefaults.standard.removeObject(forKey: key) }
+            TripSnapshot.clear()
         }
         #endif
     }
@@ -20,6 +21,7 @@ struct RutasTijuanaApp: App {
         WindowGroup {
             root
                 .font(AppDesign.body)
+                .background(KeyboardDismissal())
                 .task { await NavigationActivityController.clearPreviousSession(); await CatalogRepository.shared.open() }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { Task { await CatalogRepository.shared.update(force: false) } }
@@ -33,6 +35,10 @@ private struct MainTabs: View {
     @State private var tabResets: [AppDestination: Int] = [:]
     @State private var tripActive = false
     @State private var dockHeight: CGFloat = 66
+    /// Cuenta las entradas a cada pestaña para animar la llegada de su contenido.
+    @State private var entrances: [AppDestination: Int] = [:]
+    /// Con el teclado abierto el dock queda debajo; su espacio dejaba una franja vacía sobre el teclado.
+    @State private var keyboardVisible = false
     @ObservedObject private var repository = CatalogRepository.shared
 
     var body: some View {
@@ -44,7 +50,8 @@ private struct MainTabs: View {
                         .toolbarBackground(.visible, for: .navigationBar)
                         .toolbarColorScheme(.dark, for: .navigationBar)
                 }
-                .padding(.bottom, dockHeight)
+                .padding(.bottom, keyboardVisible ? 0 : dockHeight)
+                .tabEntrance(entrances[.routes, default: 0])
                 .toolbar(.hidden, for: .tabBar)
                 // Sin .id: recrear el NavigationStack durante su maquetación aborta en iOS 18.
                 .environment(\.tabReset, tabResets[.routes, default: 0])
@@ -52,6 +59,9 @@ private struct MainTabs: View {
 
                 integratedPlanner
                     .safeAreaPadding(.bottom, dockHeight)
+                    // Inicio no se reacomoda con el teclado: el mapa y el panel quedan quietos detrás.
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
+                    .tabEntrance(entrances[.home, default: 0])
                     .toolbar(.hidden, for: .tabBar)
                     .id("home-\(tabResets[.home, default: 0])")
                     .tag(AppDestination.home)
@@ -62,7 +72,8 @@ private struct MainTabs: View {
                         .toolbarBackground(.visible, for: .navigationBar)
                         .toolbarColorScheme(.dark, for: .navigationBar)
                 }
-                    .padding(.bottom, dockHeight)
+                    .padding(.bottom, keyboardVisible ? 0 : dockHeight)
+                    .tabEntrance(entrances[.favorites, default: 0])
                     .toolbar(.hidden, for: .tabBar)
                     .environment(\.tabReset, tabResets[.favorites, default: 0])
                     .tag(AppDestination.favorites)
@@ -74,10 +85,12 @@ private struct MainTabs: View {
                 .ignoresSafeArea(.keyboard, edges: .bottom)
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
         .environment(\.homeTripActive, $tripActive)
         .environment(\.activeAppDestination, selected)
         .environment(\.openAppDestination, select)
-        .tint(AppDesign.primary)
+        .tint(AppDesign.primaryInk)
     }
 
     private var integratedPlanner: some View {
@@ -91,7 +104,84 @@ private struct MainTabs: View {
         if selected == destination {
             if destination == .home { tripActive = false }
             tabResets[destination, default: 0] += 1
+        } else {
+            entrances[destination, default: 0] += 1
         }
+        // La entrada de la página la anima `tabEntrance`; la burbuja del dock, su propia animación.
         selected = destination
+    }
+}
+
+private struct TabEntrance: ViewModifier {
+    let trigger: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        if reduceMotion {
+            content
+        } else {
+            // Fundido breve (~0,18 s). Solo opacidad: desplazar la página movía también el encabezado oscuro.
+            // MoveKeyframe salta al valor inicial sin interpolar; un fotograma de duración 0 daba NaN y cerraba la app.
+            content.keyframeAnimator(initialValue: 1.0, trigger: trigger) { view, opacity in
+                view.opacity(opacity)
+            } keyframes: { _ in
+                MoveKeyframe(0.4)
+                CubicKeyframe(1, duration: 0.18)
+            }
+        }
+    }
+}
+
+private extension View {
+    func tabEntrance(_ trigger: Int) -> some View { modifier(TabEntrance(trigger: trigger)) }
+}
+
+/// Tocar fuera de un campo de texto cierra el teclado en toda la app.
+/// El reconocedor va en la ventana, no cancela otros toques (un botón sigue funcionando) e ignora los campos de texto.
+private struct KeyboardDismissal: UIViewRepresentable {
+    func makeUIView(context: Context) -> Installer { Installer() }
+    func updateUIView(_ uiView: Installer, context: Context) {}
+
+    final class Installer: UIView, UIGestureRecognizerDelegate {
+        private var recognizer: UITapGestureRecognizer?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard let window, recognizer == nil else { return }
+            let tap = UITapGestureRecognizer(target: self, action: #selector(dismiss))
+            tap.cancelsTouchesInView = false
+            tap.delegate = self
+            window.addGestureRecognizer(tap)
+            recognizer = tap
+        }
+
+        @objc private func dismiss() { window?.endEditing(true) }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let window, let editor = firstResponder(in: window) else { return false }
+            // En un diálogo (p. ej. «Nueva lista») el teclado es parte del diálogo: sus botones deciden.
+            var presented = window.rootViewController?.presentedViewController
+            while let current = presented {
+                if current is UIAlertController { return false }
+                presented = current.presentedViewController
+            }
+            var view = touch.view
+            while let current = view {
+                if current is UITextField || current is UITextView { return false }
+                view = current.superview
+            }
+            // La fila del campo (borrar, iconos de la barra de búsqueda) no cierra el teclado, como en las apps de Apple.
+            let row = editor.convert(editor.bounds, to: window).insetBy(dx: -window.bounds.width, dy: -14)
+            return !row.contains(touch.location(in: window))
+        }
+
+        private func firstResponder(in view: UIView) -> UIView? {
+            if view.isFirstResponder { return view }
+            for child in view.subviews { if let found = firstResponder(in: child) { return found } }
+            return nil
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
     }
 }

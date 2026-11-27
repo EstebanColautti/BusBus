@@ -263,8 +263,9 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CatalogManifestURL = "$(CATALOG_MANIFEST_URL)";
-				INFOPLIST_KEY_CFBundleDisplayName = "Rutas Tijuana";
-                INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Tu ubicación centra el mapa, ayuda a consultar paradas y permite guiarte durante un viaje. No se guarda.";
+				INFOPLIST_KEY_CFBundleDisplayName = BusBus;
+                INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "BusBus usa tu ubicación para calcular viajes desde donde estás, guiarte a la parada y avisarte antes de bajar, también con la pantalla bloqueada durante un viaje. No se guarda.";
+                INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "Con «Permitir siempre», BusBus sigue tu viaje con la pantalla bloqueada: actualiza la actividad en vivo y te avisa antes de tu parada. Solo durante un viaje; no se guarda.";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
@@ -303,8 +304,9 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CatalogManifestURL = "$(CATALOG_MANIFEST_URL)";
-				INFOPLIST_KEY_CFBundleDisplayName = "Rutas Tijuana";
-                INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Tu ubicación centra el mapa, ayuda a consultar paradas y permite guiarte durante un viaje. No se guarda.";
+				INFOPLIST_KEY_CFBundleDisplayName = BusBus;
+                INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "BusBus usa tu ubicación para calcular viajes desde donde estás, guiarte a la parada y avisarte antes de bajar, también con la pantalla bloqueada durante un viaje. No se guarda.";
+                INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "Con «Permitir siempre», BusBus sigue tu viaje con la pantalla bloqueada: actualiza la actividad en vivo y te avisa antes de tu parada. Solo durante un viaje; no se guarda.";
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
 				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;

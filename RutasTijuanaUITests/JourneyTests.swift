@@ -178,6 +178,31 @@ final class JourneyTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Favoritos"].waitForExistence(timeout: 10))
     }
 
+    /// Un destino elegido queda en «Recientes» y vuelve a elegirse con un toque.
+    func testHomeRecentDestinations() throws {
+        app.launchArguments = ["--ui-testing", "--catalog-bundle-sample", "--reset-saved-data", "--recents"]
+        app.launch()
+        XCTAssertTrue(app.textFields["trip-place-search"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["home-recent-0"].exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.40)).tap()
+        XCTAssertTrue(app.buttons["Elegir origen"].waitForExistence(timeout: 10))
+        let resolved = expectation(for: NSPredicate(format: "exists == false"),
+                                   evaluatedWith: app.staticTexts["Buscando dirección…"])
+        wait(for: [resolved], timeout: 20)
+        if app.staticTexts["Ubicación sin dirección"].exists {
+            throw XCTSkip("Sin geocodificación inversa no hay nombre que recordar.")
+        }
+        tap("Quitar destino")
+        XCTAssertTrue(app.buttons["home-recent-0"].waitForExistence(timeout: 10))
+        capture("Inicio con destinos recientes")
+        // Con el buscador vacío, los recientes aparecen también como atajos de búsqueda.
+        focus(app.textFields["trip-place-search"])
+        XCTAssertTrue(app.buttons["trip-recent-0"].waitForExistence(timeout: 5))
+        capture("Búsqueda con recientes")
+        tap("trip-recent-0")
+        XCTAssertTrue(app.descendants(matching: .any)["home-destination"].waitForExistence(timeout: 10))
+    }
+
     /// El dock refleja la pestaña activa y no se desplaza cuando aparece el teclado.
     func testDockSelectionStaysPutWithKeyboard() {
         app.launchArguments = ["--ui-testing", "--catalog-bundle-sample"]
@@ -209,6 +234,10 @@ final class JourneyTests: XCTestCase {
         if app.keyboards.firstMatch.waitForExistence(timeout: 3) {
             XCTAssertEqual(dock.frame.minY, resting.minY, accuracy: 1, "El teclado de Rutas no mueve el dock")
             capture("Búsqueda de rutas con teclado")
+            // Tocar un área vacía fuera del campo cierra el teclado.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42)).tap()
+            let closed = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.keyboards.firstMatch)
+            wait(for: [closed], timeout: 5)
         }
     }
 
@@ -610,9 +639,7 @@ final class JourneyTests: XCTestCase {
             tap("trip-finish")
             XCTAssertTrue(app.buttons["Finalizar"].waitForExistence(timeout: 10))
             capture("Confirmación desde la flecha")
-            let cancel = app.sheets["¿Finalizar el viaje?"].buttons["Cancelar"]
-            if cancel.exists { cancel.tap() }
-            else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.2)).tap() }
+            app.alerts["¿Finalizar el viaje?"].buttons["Cancelar"].tap()
             let closed = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.buttons["Finalizar"])
             wait(for: [closed], timeout: 10)
         }

@@ -11,16 +11,24 @@ struct WalkingDestination: Identifiable, Equatable, Sendable {
     var arrival: String { purpose == .stop ? "Llegaste a la parada" : purpose == .suggestedAccess ? "Llegaste al punto sugerido" : "Llegaste al destino" }
 }
 
-struct WalkingStep: Sendable {
+struct WalkingStep: Codable, Sendable {
     let instruction: String
     let endDistance: Double
 }
 
-struct WalkingRoute: Sendable {
+struct WalkingRoute: Codable, Sendable {
     let points: [GeoPoint]
     let steps: [WalkingStep]
     let duration: TimeInterval
-    var length: Double { zip(points, points.dropFirst()).reduce(0) { $0 + $1.0.distance(to: $1.1) } }
+    /// Se mide una sola vez: el planificador y las vistas la consultan muchas veces.
+    let length: Double
+
+    init(points: [GeoPoint], steps: [WalkingStep], duration: TimeInterval) {
+        self.points = points
+        self.steps = steps
+        self.duration = duration
+        length = zip(points, points.dropFirst()).reduce(0) { $0 + $1.0.distance(to: $1.1) }
+    }
 }
 
 struct WalkingFix {

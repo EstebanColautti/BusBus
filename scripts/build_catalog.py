@@ -13,14 +13,23 @@ try:
 except ModuleNotFoundError:
     from prepare_catalog import validate_geometry
 
-LABELS = {'code': 'CÃ³digo', 'direction': 'Sentido', 'circuit': 'Circuito', 'fare': 'Tarifa',
-          'schedule': 'Horario', 'places': 'Lugares', 'updated-at': 'ActualizaciÃ³n',
+LABELS = {'code': 'Código', 'direction': 'Sentido', 'circuit': 'Circuito', 'fare': 'Tarifa',
+          'schedule': 'Horario', 'places': 'Lugares', 'updated-at': 'Actualización',
           'stop-order': 'Orden de paradas', 'route-shape': 'Tipo de recorrido', 'notice': 'Aviso', 'service-role': 'Servicio'}
 BLOCKED = re.compile(r'https?:|www\.|plugin://|file://|[<>]|mymaps|geojson|\.kml|\.pdf|source_id|xml_path|google drive|figma|procedencia', re.I)
 
 
 def text(value):
     return isinstance(value, str) and len(value) <= 4000 and not BLOCKED.search(value)
+
+
+def compact(geometry):
+    """Coordenadas a 6 decimales (~11 cm) y sin altitud: el catálogo pesa menos y la app las lee igual."""
+    def walk(value):
+        if value and isinstance(value[0], (int, float)):
+            return [round(value[0], 6), round(value[1], 6)]
+        return [walk(item) for item in value]
+    return dict(type=geometry['type'], coordinates=walk(geometry['coordinates']))
 
 
 def encode(value):
@@ -35,10 +44,10 @@ def _build(raw, output, media_root=None):
     for item in raw.get('assets', []):
         from PIL import Image, ImageOps
         if media_root is None:
-            raise ValueError('Se necesita una carpeta de imÃ¡genes.')
+            raise ValueError('Se necesita una carpeta de imágenes.')
         path = (media_root / item['file']).resolve()
         if not path.is_relative_to(media_root) or path.stat().st_size > 2 * 1024 * 1024:
-            raise ValueError('Imagen fuera de la carpeta o del tamaÃ±o permitido.')
+            raise ValueError('Imagen fuera de la carpeta o del tamaño permitido.')
         with Image.open(path) as image:
             if image.width > 4096 or image.height > 4096 or getattr(image, 'n_frames', 1) != 1:
                 raise ValueError('Dimensiones de imagen no compatibles.')
@@ -88,7 +97,7 @@ def _build(raw, output, media_root=None):
             seen.add((category, value))
             fields.append(dict(category=category, label=LABELS[category], value=value))
         item = dict(id=feature['id'], name=feature['name'], groupID=feature['groupID'], kind=feature['kind'],
-                    color=feature['color'], geometry=feature['geometry'], information=dict(description='', fields=fields))
+                    color=feature['color'], geometry=compact(feature['geometry']), information=dict(description='', fields=fields))
         details = feature.get('routeDetails')
         if details and feature['kind'] == 'route':
             selected_details = {key: value for key, value in details.items()
@@ -108,7 +117,7 @@ def _build(raw, output, media_root=None):
     payload['version'] = version
     data = encode(payload)
     if len(data) > 16 * 1024 * 1024:
-        raise ValueError('El catÃ¡logo supera 16 MB.')
+        raise ValueError('El catálogo supera 16 MB.')
     (output / 'catalog.json').write_bytes(data)
     used = {key for f in features for key in f.get('media', [])}
     assets = [a for a in assets if a['id'] in used]

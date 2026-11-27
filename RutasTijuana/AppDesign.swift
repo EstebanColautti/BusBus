@@ -16,7 +16,12 @@ enum AppDesign {
         center: CLLocationCoordinate2D(latitude: 32.5304, longitude: -117.0250),
         span: MKCoordinateSpan(latitudeDelta: 0.032, longitudeDelta: 0.037)
     )
-    static let selectionFill = Color(red: 228 / 255, green: 223 / 255, blue: 1)
+    /// Fondo de selección lila: claro sobre blanco, profundo sobre negro.
+    static let selectionFill = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 58 / 255, green: 52 / 255, blue: 92 / 255, alpha: 1)
+            : UIColor(red: 228 / 255, green: 223 / 255, blue: 1, alpha: 1)
+    })
 
     static func panelSurface(_ edge: MapPanelEdge = .shallow) -> some View {
         MapPanelShape(edge: edge)
@@ -26,10 +31,21 @@ enum AppDesign {
 
     /// Panel flotante sobre el mapa, en vidrio como la hoja de Apple Maps.
     static func glassPanel(_ edge: MapPanelEdge = .shallow) -> some View {
-        Color.clear
-            .appGlass(in: MapPanelShape(edge: edge), glassTint: Color(uiColor: .systemBackground).opacity(0.88))
+        // En modo oscuro un velo neutro sobre el vidrio evita que el panel tome el azul del mar.
+        panelVeil.clipShape(MapPanelShape(edge: edge))
+            .appGlass(in: MapPanelShape(edge: edge), glassTint: panelTint)
             .shadow(color: .black.opacity(0.12), radius: 10, x: 0, y: -2)
     }
+
+    /// En modo oscuro el vidrio recoge el azul del mar del mapa; se vela un poco más para que el panel se vea neutro.
+    static let panelTint = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor.systemBackground.withAlphaComponent(0.95)
+                                           : UIColor.systemBackground.withAlphaComponent(0.88)
+    })
+
+    static let panelVeil = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(white: 0.07, alpha: 0.62) : .clear
+    })
 
     static func raisedAction(_ shape: Capsule, fill: Color, raised: Bool) -> some View {
         shape.fill(fill)
@@ -52,6 +68,12 @@ enum AppDesign {
     static let header = Color(red: 23 / 255, green: 25 / 255, blue: 30 / 255)
     static let primary = Color(red: 0, green: 80 / 255, blue: 208 / 255)
     static let accent = Color(red: 184 / 255, green: 170 / 255, blue: 1)
+    /// Azul de marca para texto, iconos y controles: se aclara en modo oscuro para conservar el contraste.
+    static let primaryInk = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.65, green: 0.81, blue: 1, alpha: 1)
+            : UIColor(red: 0, green: 80 / 255, blue: 208 / 255, alpha: 1)
+    })
     static let dock = Color(red: 38 / 255, green: 38 / 255, blue: 38 / 255)
     static let routeInk = Color(red: 43 / 255, green: 24 / 255, blue: 202 / 255)
     static let routeOutline = StrokeStyle(lineWidth: 9, lineCap: .round, lineJoin: .round)
@@ -139,13 +161,21 @@ private struct MapPanelShape: Shape {
     }
 }
 
+/// Logotipo BusBus (símbolo + nombre) en vectores; se tiñe con el estilo de primer plano.
 struct AppBrandTitle: View {
+    var height: CGFloat = 20
+    @ScaledMetric(relativeTo: .headline) private var scale: CGFloat = 1
+
     var body: some View {
-        Text("Rutas Tijuana")
-            .font(AppDesign.title)
-            .foregroundStyle(.white)
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityAddTraits(.isHeader)
+        let size = height * min(scale, 1.35)
+        HStack(spacing: size * 0.3) {
+            Image("brand-mark").resizable().scaledToFit().frame(height: size * 1.25)
+            Image("brand-wordmark").resizable().scaledToFit().frame(height: size)
+        }
+        .foregroundStyle(.white)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("BusBus")
+        .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -283,6 +313,22 @@ struct AppGlyph: View {
     }
 }
 
+/// Icono de resultado común (búsquedas, rutas, favoritos, recientes): glifo propio en un círculo de su color.
+struct AppResultIcon: View {
+    let icon: AppIcon
+    var tint: Color = AppDesign.primaryInk
+    var fill: Color? = nil
+    @ScaledMetric(relativeTo: .body) private var size = 40.0
+
+    var body: some View {
+        AppGlyph(icon: icon, size: size * 0.48)
+            .foregroundStyle(tint)
+            .frame(width: size, height: size)
+            .background(fill ?? tint.opacity(0.16), in: Circle())
+            .accessibilityHidden(true)
+    }
+}
+
 struct AppFavoriteIcon: View {
     var filled = false
     var scale: CGFloat = 1
@@ -327,6 +373,7 @@ struct AppDock: View {
         .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
         .padding(.horizontal, textSize.isAccessibilitySize ? 10 : 32)
         .padding(.vertical, 6)
+        .sensoryFeedback(.selection, trigger: selection)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("app-dock")
     }
@@ -364,7 +411,7 @@ struct AppDock: View {
                 }
             }
             .contentShape(Capsule())
-            .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82), value: selection)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0.04), value: selection)
         }
         .buttonStyle(AppPressStyle())
         .accessibilityLabel(destination.rawValue)
@@ -557,7 +604,7 @@ struct AppLoadingView: View {
     private func badge(size: CGFloat) -> some View {
         Image(systemName: symbol)
             .font(.system(size: size * 0.42, weight: .semibold))
-            .foregroundStyle(AppDesign.primary)
+            .foregroundStyle(AppDesign.primaryInk)
             .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion)
             .frame(width: size, height: size)
             .background(AppDesign.selectionFill, in: Circle())
@@ -587,9 +634,22 @@ struct AppIconButtonStyle: ButtonStyle {
             .labelStyle(.iconOnly)
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
-            .opacity(configuration.isPressed ? 0.6 : 1)
+            // Al tocar, un halo lila breve (el acento de la app) y una vibración suave.
+            .background {
+                Circle().fill(AppDesign.accent.opacity(configuration.isPressed ? 0.28 : 0))
+                    .frame(width: 40, height: 40)
+            }
+            .opacity(configuration.isPressed ? 0.75 : 1)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.92 : 1)
             .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
+            .appTouchFeedback(configuration.isPressed)
+    }
+}
+
+extension View {
+    /// Vibración suave al presionar; común a todos los estilos de botón de la app.
+    func appTouchFeedback(_ pressed: Bool, intensity: Double = 0.5) -> some View {
+        sensoryFeedback(.impact(flexibility: .soft, intensity: intensity), trigger: pressed) { _, now in now }
     }
 }
 
@@ -602,6 +662,7 @@ struct AppPressStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.95 : 1)
             .opacity(configuration.isPressed ? 0.85 : 1)
             .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
+            .appTouchFeedback(configuration.isPressed, intensity: 0.4)
     }
 }
 
@@ -631,13 +692,14 @@ struct AppActionStyle: ButtonStyle {
             .font(AppDesign.subtitle)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
-            .foregroundStyle(isEnabled && !(configuration.isPressed && fill == AppDesign.danger) ? ink : Color.black)
+            .foregroundStyle(!isEnabled ? AppDesign.secondaryInk : configuration.isPressed && fill == AppDesign.danger ? Color.black : ink)
             .padding(.horizontal, 16)
             .padding(.vertical, verticalInset)
             .frame(minWidth: 44, minHeight: 44), pressed: configuration.isPressed)
             .contentShape(Capsule())
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
             .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
+            .appTouchFeedback(configuration.isPressed && isEnabled, intensity: 0.65)
     }
 
     /// Botón principal: vidrio teñido con el color de la acción (equivalente a `.glassProminent`).
@@ -650,7 +712,7 @@ struct AppActionStyle: ButtonStyle {
                           glassTint: pressed ? pressedFill : glassFill)
                 .shadow(color: fill.opacity(pressed || !AppDesign.hasLiquidGlass ? 0 : 0.28), radius: 6, y: 3)
         } else {
-            label.background(Color(white: 0.88), in: Capsule())
+            label.background(Color(uiColor: .systemGray5), in: Capsule())
         }
     }
 }

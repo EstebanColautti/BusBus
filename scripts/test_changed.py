@@ -151,6 +151,7 @@ def main():
     parser.add_argument('--max', type=int, default=4, help='Máximo de pruebas de interfaz (0 = todas)')
     parser.add_argument('--dry-run', action='store_true', help='Muestra el plan sin ejecutarlo')
     parser.add_argument('--test', action='append', default=[], help='Prueba de interfaz concreta (repetible); sustituye la selección')
+    parser.add_argument('--appearance', choices=['light', 'dark'], default='light', help='Apariencia del simulador (por defecto clara)')
     parser.add_argument('--captures', action='store_true', help='Guarda las capturas de evidencia (por defecto solo las de fallos)')
     args = parser.parse_args()
 
@@ -185,7 +186,7 @@ def main():
                   '-destination', f'platform=iOS Simulator,id={device}', '-derivedDataPath', str(derived),
                   'CODE_SIGNING_ALLOWED=NO', 'COMPILER_INDEX_STORE_ENABLE=NO', '-quiet']
         subprocess.run(['xcrun', 'simctl', 'boot', device], cwd=ROOT, capture_output=True)
-        subprocess.run(['xcrun', 'simctl', 'ui', device, 'appearance', 'light'], cwd=ROOT, capture_output=True)
+        subprocess.run(['xcrun', 'simctl', 'ui', device, 'appearance', args.appearance], cwd=ROOT, capture_output=True)
         if not run('Compilación incremental', [*common, 'CATALOG_FIXTURE=YES', 'build-for-testing']):
             return 1
         app = derived / 'Build' / 'Products' / 'Debug-iphonesimulator' / 'RutasTijuana.app'

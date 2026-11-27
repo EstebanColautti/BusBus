@@ -6,7 +6,6 @@ import Accessibility
 struct CatalogView: View {
     @Environment(\.openAppDestination) private var openAppDestination
     @Environment(\.tabReset) private var tabReset
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var searchFocused: Bool
     @FocusState private var routeSearchFocused: Bool
@@ -164,7 +163,7 @@ struct CatalogView: View {
             }
             if let message = repository.message { Text(message).font(AppDesign.note).foregroundStyle(.primary).padding(10) }
         }
-        .tint(colorScheme == .dark ? Color(red: 0.65, green: 0.81, blue: 1) : AppDesign.primary)
+        .tint(AppDesign.primaryInk)
         .sheet(isPresented: $showingRouteSearch) {
             routeSearchSheet
                 .presentationDetents([.fraction(0.83), .large])
@@ -232,13 +231,6 @@ struct CatalogView: View {
                     ToolbarItem { Button("Abrir catálogo", systemImage: "folder") { importing = true }.disabled(loading) }
                     #endif
                 }
-            }
-        }
-        .toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("Listo") { searchFocused = false }
-                    .foregroundStyle(colorScheme == .dark ? Color(red: 0.65, green: 0.81, blue: 1) : AppDesign.primary)
             }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
@@ -417,8 +409,7 @@ struct CatalogView: View {
             }
             return ContentUnavailableView("Sin favoritos", systemImage: "star", description: Text("Guarda recorridos desde el catálogo para verlos aquí."))
         }
-        let description = "No hay resultados en " + filter.title.lowercased() + ". Cambia la búsqueda, el grupo o el punto de referencia."
-        return ContentUnavailableView("Sin coincidencias", systemImage: "magnifyingglass", description: Text(description))
+        return ContentUnavailableView("Sin coincidencias", systemImage: "magnifyingglass", description: Text("Prueba con otro nombre o zona."))
     }
 
     private func distanceCaption(_ feature: CatalogFeature, meters: Double) -> String {
@@ -431,19 +422,16 @@ struct CatalogView: View {
             selectedID = feature.id
             fit(feature)
         } label: {
-            HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
                 if favoritesOnly {
-                    AppFavoriteIcon(filled: true)
+                    AppResultIcon(icon: .star, tint: AppDesign.accent)
+                } else if feature.kind == .route {
+                    AppResultIcon(icon: .turn, tint: routeColor(feature))
                 } else {
-                    if feature.kind == .route {
-                        AppGlyph(icon: .turn).foregroundStyle(routeColor(feature))
-                    } else {
-                        AppGlyph(icon: feature.kind == .stop ? .vehicle : .pin)
-                            .foregroundStyle(color(feature.color))
-                    }
+                    AppResultIcon(icon: feature.kind == .stop ? .vehicle : .pin, tint: color(feature.color))
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(feature.name).fontWeight(.medium)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(feature.name).font(AppDesign.subtitle)
                     if !(routesTab && grouped) {
                         Text(routesTab || favoritesOnly ? zone(feature) : groupName(feature.groupID)).font(AppDesign.note).foregroundStyle(AppDesign.secondaryInk)
                     }
@@ -459,10 +447,14 @@ struct CatalogView: View {
                 if !favoritesOnly && feature.kind == .route && FavoriteRoutes.decode(favoriteData).contains(feature.id) {
                     AppFavoriteIcon(filled: true)
                 }
-                if selectedID == feature.id { Image(systemName: "checkmark") }
+                if selectedID == feature.id {
+                    Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(AppDesign.primaryInk)
+                } else {
+                    AppGlyph(icon: .chevron, size: 12).foregroundStyle(AppDesign.secondaryInk)
+                }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .appCard(selected: selectedID == feature.id)
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -532,7 +524,7 @@ struct CatalogView: View {
             }
             .padding(16)
             .toolbar(.hidden, for: .navigationBar)
-            .tint(AppDesign.primary)
+            .tint(AppDesign.primaryInk)
         }
     }
 
@@ -699,7 +691,7 @@ struct CatalogView: View {
                                     .appGlass(in: Circle(), interactive: true)
                             }
                             .buttonStyle(AppPressStyle())
-                            .foregroundStyle(AppDesign.primary)
+                            .foregroundStyle(AppDesign.primaryInk)
                             .accessibilityLabel("Volver a encuadrar")
                             .padding(12)
                         }
@@ -746,7 +738,7 @@ struct CatalogView: View {
     }
 
     private var routeActionInk: Color {
-        colorScheme == .dark ? Color(red: 0.65, green: 0.81, blue: 1) : AppDesign.primary
+        AppDesign.primaryInk
     }
 
     private func routeTitle(_ feature: CatalogFeature) -> some View {
@@ -755,7 +747,7 @@ struct CatalogView: View {
                 AppGlyph(icon: .turn, size: 20)
                     .foregroundStyle(routeActionInk)
                     .frame(width: 30, height: 30)
-                    .background(colorScheme == .dark ? AppDesign.accent.opacity(0.22) : AppDesign.selectionFill,
+                    .background(AppDesign.selectionFill,
                                 in: RoundedRectangle(cornerRadius: 9))
                     .accessibilityHidden(true)
             }
@@ -808,7 +800,7 @@ struct CatalogView: View {
             }
         }
         .foregroundStyle(.primary)
-        .tint(colorScheme == .dark ? Color(red: 0.65, green: 0.81, blue: 1) : AppDesign.primary)
+        .tint(AppDesign.primaryInk)
     }
 
     private func selectionActions(_ feature: CatalogFeature) -> some View {
@@ -822,6 +814,8 @@ struct CatalogView: View {
                 } label: {
                     AppFavoriteIcon(filled: saved)
                         .contentTransition(reduceMotion ? .identity : .opacity)
+                        .symbolEffect(.bounce, value: saved)
+                        .sensoryFeedback(trigger: saved) { _, now in now ? .success : .impact(flexibility: .soft, intensity: 0.5) }
                         .animation(reduceMotion ? nil : AppDesign.selectionMotion, value: saved)
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
@@ -879,7 +873,7 @@ struct CatalogView: View {
                 Color(uiColor: .secondarySystemBackground)
             } else {
                 RoundedRectangle(cornerRadius: 24)
-                    .fill(colorScheme == .dark ? AppDesign.accent.opacity(0.22) : AppDesign.selectionFill)
+                    .fill(AppDesign.selectionFill)
             }
         }
     }
@@ -920,7 +914,7 @@ struct CatalogView: View {
     private func listIcon(_ symbol: String = "list.bullet") -> some View {
         Image(systemName: symbol)
             .font(.body.weight(.semibold))
-            .foregroundStyle(AppDesign.primary)
+            .foregroundStyle(AppDesign.primaryInk)
             .frame(width: 40, height: 40)
             .background(AppDesign.selectionFill, in: Circle())
             .accessibilityHidden(true)
@@ -937,7 +931,7 @@ struct CatalogView: View {
             Spacer(minLength: 0)
             Image(systemName: trailing)
                 .font(.title3)
-                .foregroundStyle(highlighted ? AppDesign.primary : AppDesign.secondaryInk)
+                .foregroundStyle(highlighted ? AppDesign.primaryInk : AppDesign.secondaryInk)
                 .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
                 .accessibilityHidden(true)
         }
@@ -956,7 +950,7 @@ struct CatalogView: View {
                 Button { listName = ""; listNaming = .create(routeID: routeID) } label: {
                     HStack(spacing: 12) {
                         listIcon("plus")
-                        Text("Nueva lista").font(AppDesign.subtitle).foregroundStyle(AppDesign.primary)
+                        Text("Nueva lista").font(AppDesign.subtitle).foregroundStyle(AppDesign.primaryInk)
                         Spacer(minLength: 0)
                     }
                     .padding(14)
@@ -1088,7 +1082,7 @@ struct CatalogView: View {
                                  content: listDialogContent, deletion: listDeletionContent)
             }
         }
-        .tint(colorScheme == .dark ? Color(red: 0.65, green: 0.81, blue: 1) : AppDesign.primary)
+        .tint(AppDesign.primaryInk)
         .onDisappear { listPath = [] }
     }
 
