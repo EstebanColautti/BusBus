@@ -728,6 +728,13 @@ extension View {
     func appSearchSurface() -> some View {
         self
             .appGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous), interactive: true)
+            // Borde fino de vidrio. Además ancla el vidrio a su contenido: sin esta capa, al escribir con el
+            // teclado abierto el fondo de la barra de Inicio se quedaba en otra posición que el texto.
+            .overlay {
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(.white.opacity(0.35), lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            }
             .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
     }
 

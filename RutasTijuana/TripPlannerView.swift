@@ -466,7 +466,18 @@ struct TripPlannerView: View {
                 // La búsqueda va sobre el conjunto, no dentro del mapa: el mapa cambia su área segura con el panel
                 // y el teclado, y eso separaba el fondo de la barra de su contenido.
                 .overlay(alignment: .top) {
-                    if !travelling { homeSearch.padding(14).transition(homeTransition) }
+                    // Sin evitación automática del teclado: SwiftUI desplazaba el campo enfocado y el fondo de vidrio
+                    // de la barra se quedaba atrás (se veía partida). La barra ya está arriba, lejos del teclado.
+                    // Anclada arriba con su altura natural: si el teclado estira el contenedor, la barra no se centra
+                    // (antes bajaba media altura de teclado y el vidrio se quedaba separado de su contenido).
+                    if !travelling {
+                        VStack(spacing: 0) {
+                            homeSearch.fixedSize(horizontal: false, vertical: true).padding(14)
+                            Spacer(minLength: 0)
+                        }
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .transition(homeTransition)
+                    }
                     else if restoredNotice != nil { restoredBanner.transition(homeTransition) }
                 }
                 .ignoresSafeArea(.keyboard, edges: .bottom)
@@ -542,7 +553,7 @@ struct TripPlannerView: View {
     }
 
     private var homeSearch: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 8) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").accessibilityHidden(true)
                 let placeholder = selectingOrigin ? "Buscar origen" : "Buscar destino"
@@ -566,8 +577,10 @@ struct TripPlannerView: View {
             .frame(minHeight: 50)
             .contentShape(Rectangle())
             .onTapGesture { searchFocused = true }
+            // La barra lleva su propio vidrio de tamaño fijo (como en Rutas). Antes el vidrio envolvía también los
+            // resultados y, al cambiar de alto con el teclado abierto, se separaba de su contenido.
+            .appSearchSurface()
             if searchExpanded && (!places.isEmpty || !searchMessage.isEmpty || searchingPlaces || showsSearchShortcuts) {
-                Divider().padding(.horizontal, 14)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         if searchingPlaces {
@@ -615,14 +628,14 @@ struct TripPlannerView: View {
                 }
                 .frame(height: min(300, CGFloat(max(1, searchRowCount)) * 62 + 12))
                 .scrollBounceBehavior(.basedOnSize)
-                .transition(homeTransition)
+                // Resultados en su propia tarjeta sólida bajo la barra, como en Apple Maps.
+                .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+                .transition(.opacity)
             }
         }
         .foregroundStyle(.primary)
-        .appSearchSurface()
         .animation(homeMotion, value: searchExpanded)
-        .animation(homeMotion, value: places.count)
-        .animation(homeMotion, value: searchingPlaces)
         .onChange(of: searchFocused) { _, focused in if focused { searchExpanded = true } }
         .onChange(of: query) { _, value in
             searchDelay?.cancel()
