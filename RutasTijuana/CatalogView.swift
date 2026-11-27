@@ -1,3 +1,4 @@
+import CoreLocation
 import SwiftUI
 import MapKit
 import UniformTypeIdentifiers
@@ -15,6 +16,8 @@ struct CatalogView: View {
     @AppStorage("favorite-routes") private var favoriteData = Data()
     @AppStorage("route-lists") private var listData = Data()
     @State private var grouped = true
+    /// Ubicación para «Cerca de ti» en Rutas.
+    @StateObject private var nearby = LocationService()
     @State private var showingLists = false
     @State private var savingToLists = false
     @State private var listName = ""
@@ -50,6 +53,24 @@ struct CatalogView: View {
     }
 
     private func zone(_ feature: CatalogFeature) -> String { zones(feature).first ?? "Otras rutas" }
+
+    /// En la vista por zona, el nombre sin el prefijo de la zona («5 y 10-Delicias» → «Delicias»).
+    private func displayName(_ feature: CatalogFeature) -> String {
+        guard routesTab, grouped, query.isEmpty else { return feature.name }
+        let zoneName = zone(feature)
+        guard zoneName != "Otras rutas", normalized(feature.name).hasPrefix(normalized(zoneName)) else { return feature.name }
+        let rest = feature.name.dropFirst(zoneName.count).trimmingCharacters(in: CharacterSet(charactersIn: " -–:·"))
+        return rest.isEmpty ? feature.name : rest
+    }
+
+    /// Las rutas que pasan a menos de 800 m de ti, las más cercanas primero.
+    private var nearbyRoutes: [CatalogFeature] {
+        guard routesTab, grouped, query.isEmpty, groupID == nil, let point = nearby.point else { return [] }
+        return matches.compactMap { feature -> (CatalogFeature, Double)? in
+            guard feature.kind == .route, let meters = feature.distance(to: point), meters <= 800 else { return nil }
+            return (feature, meters)
+        }.sorted { $0.1 < $1.1 }.prefix(5).map(\.0)
+    }
 
     private func routeColor(_ feature: CatalogFeature) -> Color {
         switch zone(feature) {
@@ -243,6 +264,15 @@ struct CatalogView: View {
             get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } }
         )) { Button("Aceptar") { errorMessage = nil } } message: { Text(errorMessage ?? "") }
         .task {
+            // «Cerca de ti»: solo en Rutas y si ya hay permiso (no pide permiso desde aquí).
+            if routesTab, CLLocationManager().authorizationStatus == .authorizedWhenInUse
+                || CLLocationManager().authorizationStatus == .authorizedAlways {
+                #if DEBUG
+                if !ProcessInfo.processInfo.arguments.contains("--ui-testing") { nearby.request() }
+                #else
+                nearby.request()
+                #endif
+            }
             await repository.open()
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--catalog-info-sample") { privateCatalog = .informationSample }
@@ -309,6 +339,18 @@ struct CatalogView: View {
 
     private var featureList: some View {
             List {
+                if !nearbyRoutes.isEmpty {
+                    Section {
+                        ForEach(nearbyRoutes) { feature in
+                            row(feature)
+                                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                                .listRowSeparator(.hidden)
+                        }
+                    } header: {
+                        Label("Cerca de ti", systemImage: "location.fill")
+                            .font(AppDesign.subtitle).foregroundStyle(AppDesign.primaryInk).textCase(nil)
+                    }
+                }
                 if grouped {
                     let sections = Dictionary(grouping: matches, by: zone)
                     ForEach(sections.keys.sorted {
@@ -346,7 +388,12 @@ struct CatalogView: View {
 
     private func favoritesContent(_ catalog: RouteCatalog) -> some View {
         VStack(spacing: 0) {
-            AppPanelHeading(title: "Favoritos") { EmptyView() }
+            AppPanelHeading(title: "Favoritos") {
+                Button { listName = ""; showingLists = true } label: { routeTool("bookmark") }
+                    .buttonStyle(AppPressStyle())
+                    .accessibilityLabel("Mis listas")
+                    .accessibilityIdentifier("favorites-lists")
+            }
                 .padding(.horizontal, 14).padding(.top, 8)
             Group {
             if let selection {
@@ -391,6 +438,18 @@ struct CatalogView: View {
                             layout {
                                 row(feature)
                             }
+                            // Mantener presionado: ordenar o quitar.
+                            .contextMenu {
+                                Button("Subir", systemImage: "arrow.up") {
+                                    withAnimation(AppDesign.navigationMotion) { favoriteData = FavoriteRoutes.move(feature.id, by: -1, in: favoriteData) }
+                                }
+                                Button("Bajar", systemImage: "arrow.down") {
+                                    withAnimation(AppDesign.navigationMotion) { favoriteData = FavoriteRoutes.move(feature.id, by: 1, in: favoriteData) }
+                                }
+                                Button("Quitar de favoritos", systemImage: "star.slash", role: .destructive) {
+                                    withAnimation(AppDesign.navigationMotion) { favoriteData = FavoriteRoutes.toggle(feature.id, in: favoriteData) }
+                                }
+                            }
                             .transition(reduceMotion ? .identity : .opacity.combined(with: .scale(scale: 0.97)))
                         }
                     }.padding(16)
@@ -424,14 +483,35 @@ struct CatalogView: View {
         } label: {
             HStack(alignment: .center, spacing: 12) {
                 if favoritesOnly {
-                    AppResultIcon(icon: .star, tint: AppDesign.accent)
+                    AppFavoriteIcon(filled: true)
+                        .frame(width: 40, height: 40)
+                        .background(AppDesign.accent.opacity(0.16), in: Circle())
+                        .accessibilityHidden(true)
                 } else if feature.kind == .route {
                     AppResultIcon(icon: .turn, tint: routeColor(feature))
                 } else {
                     AppResultIcon(icon: feature.kind == .stop ? .vehicle : .pin, tint: color(feature.color))
                 }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(feature.name).font(AppDesign.subtitle)
+                    Text(displayName(feature)).font(AppDesign.subtitle)
+                    // Código y pasaje publicados, como chips discretos.
+                    let code = feature.routeDetails?.code?.trimmingCharacters(in: .whitespaces)
+                    let fare = feature.publishedValues(for: "fare").lazy.compactMap(Fare.parse).first
+                    if (code?.isEmpty == false) || fare != nil {
+                        HStack(spacing: 6) {
+                            if let code, !code.isEmpty, code.count <= 8 {
+                                // Texto oscuro sobre el color de la ruta suavizado: contraste suficiente con cualquier color.
+                                Text(code).font(AppDesign.note.weight(.semibold)).foregroundStyle(.primary)
+                                    .padding(.horizontal, 7).padding(.vertical, 2)
+                                    .background(routeColor(feature).opacity(0.2), in: Capsule())
+                                    .overlay { Capsule().strokeBorder(routeColor(feature).opacity(0.6), lineWidth: 1) }
+                            }
+                            if let fare {
+                                Text(Fare.text(fare)).font(AppDesign.note).foregroundStyle(AppDesign.secondaryInk)
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
                     if !(routesTab && grouped) {
                         Text(routesTab || favoritesOnly ? zone(feature) : groupName(feature.groupID)).font(AppDesign.note).foregroundStyle(AppDesign.secondaryInk)
                     }
@@ -651,6 +731,24 @@ struct CatalogView: View {
                         }
                     }
                 }
+                if let selected = mapFeatures.first(where: { $0.id == selectedID && $0.kind == .route }),
+                   let line = selected.geometry.routeDisplayLines.first, let first = line.first, let last = line.last {
+                    // Inicio y fin del recorrido, para saber en qué sentido va.
+                    Annotation("Inicio", coordinate: first.coordinate, anchor: .center) {
+                        Image(systemName: "play.fill").font(.caption2.weight(.bold)).foregroundStyle(.white)
+                            .frame(width: 22, height: 22).background(Color.green, in: Circle())
+                            .overlay { Circle().strokeBorder(.white, lineWidth: 2) }
+                    }
+                    .annotationTitles(.hidden)
+                    if first != last {
+                        Annotation("Fin", coordinate: last.coordinate, anchor: .center) {
+                            Image(systemName: "flag.checkered").font(.caption2.weight(.bold)).foregroundStyle(.white)
+                                .frame(width: 22, height: 22).background(Color.black, in: Circle())
+                                .overlay { Circle().strokeBorder(.white, lineWidth: 2) }
+                        }
+                        .annotationTitles(.hidden)
+                    }
+                }
                 if let reference {
                     Annotation("Referencia", coordinate: CLLocationCoordinate2D(latitude: reference.latitude, longitude: reference.longitude)) {
                         Image(systemName: "scope").foregroundStyle(.blue)
@@ -724,6 +822,17 @@ struct CatalogView: View {
                             Text("Ir a la parada").frame(maxWidth: .infinity)
                         }
                         .buttonStyle(AppActionStyle())
+                    }
+                    if feature.kind == .route && hasTrace && privateCatalog == nil {
+                        // Planear un viaje que use esta ruta: Inicio pide el destino y calcula con ella.
+                        Button {
+                            TripRequests.shared.route = (feature.id, feature.name)
+                        } label: {
+                            Label("Ir con esta ruta", systemImage: "arrow.triangle.turn.up.right.circle.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(AppActionStyle())
+                        .accessibilityIdentifier("route-use")
                     }
                 }
                 .padding(.horizontal, 16)

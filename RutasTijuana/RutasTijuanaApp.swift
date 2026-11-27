@@ -1,5 +1,6 @@
 import SwiftUI
 import MapKit
+import CoreLocation
 
 @main
 struct RutasTijuanaApp: App {
@@ -9,7 +10,7 @@ struct RutasTijuanaApp: App {
         #if DEBUG
         // Las pruebas de interfaz empiezan sin favoritos ni listas guardadas por ejecuciones anteriores.
         if ProcessInfo.processInfo.arguments.contains("--reset-saved-data") {
-            for key in ["favorite-routes", "route-lists", RecentDestinations.key] + RouteLearning.keys { UserDefaults.standard.removeObject(forKey: key) }
+            for key in ["favorite-routes", "route-lists", RecentDestinations.key, SavedPlaces.key] + RouteLearning.keys { UserDefaults.standard.removeObject(forKey: key) }
             TripSnapshot.clear()
         }
         #endif
@@ -39,6 +40,8 @@ private struct MainTabs: View {
     @State private var entrances: [AppDestination: Int] = [:]
     /// Con el teclado abierto el dock queda debajo; su espacio dejaba una franja vacía sobre el teclado.
     @State private var keyboardVisible = false
+    @AppStorage("welcome-seen") private var welcomeSeen = false
+    @ObservedObject private var requests = TripRequests.shared
     @ObservedObject private var repository = CatalogRepository.shared
 
     var body: some View {
@@ -85,6 +88,17 @@ private struct MainTabs: View {
                 .ignoresSafeArea(.keyboard, edges: .bottom)
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
+        .onOpenURL { url in if requests.handle(url) { select(.home) } }
+        // Siri, el widget y «Ir con esta ruta» llevan a Inicio.
+        .onChange(of: requests.place) { _, place in if place != nil && selected != .home { select(.home) } }
+        .onChange(of: requests.search) { _, search in if search && selected != .home { select(.home) } }
+        .onChange(of: requests.route?.id) { _, route in if route != nil && selected != .home { select(.home) } }
+        .sheet(isPresented: Binding(get: { !welcomeSeen && !Self.skipsWelcome }, set: { if !$0 { welcomeSeen = true } })) {
+            WelcomeView {
+                welcomeSeen = true
+                CLLocationManager().requestWhenInUseAuthorization()
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
         .environment(\.homeTripActive, $tripActive)
@@ -98,6 +112,14 @@ private struct MainTabs: View {
             catalog: repository.catalog ?? RouteCatalog(schemaVersion: 1, version: "", publishable: false,
                                                         licenseStatus: "", groups: [], features: [])
         )
+    }
+
+    private static var skipsWelcome: Bool {
+        #if DEBUG
+        return ProcessInfo.processInfo.arguments.contains("--ui-testing")
+        #else
+        return false
+        #endif
     }
 
     private func select(_ destination: AppDestination) {

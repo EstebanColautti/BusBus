@@ -5,6 +5,14 @@ enum FavoriteRoutes {
         (try? JSONDecoder().decode([String].self, from: data)) ?? []
     }
 
+    /// Mueve un favorito un lugar hacia arriba (-1) o hacia abajo (+1).
+    static func move(_ id: String, by offset: Int, in data: Data) -> Data {
+        var ids = decode(data)
+        guard let index = ids.firstIndex(of: id), ids.indices.contains(index + offset) else { return data }
+        ids.swapAt(index, index + offset)
+        return (try? JSONEncoder().encode(ids)) ?? data
+    }
+
     static func toggle(_ id: String, in data: Data) -> Data {
         var ids = decode(data)
         if ids.contains(id) { ids.removeAll { $0 == id } }
@@ -18,6 +26,8 @@ struct RecentDestination: Codable, Equatable, Identifiable {
     var name: String
     var latitude: Double
     var longitude: Double
+    /// Dirección para distinguir lugares con el mismo nombre (opcional: los guardados antes no la tienen).
+    var detail: String? = nil
     var id: String { name + "|\(latitude)|\(longitude)" }
     var point: GeoPoint { GeoPoint(latitude: latitude, longitude: longitude) }
 }

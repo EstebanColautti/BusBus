@@ -105,6 +105,8 @@ struct TripPreferences: Sendable {
     var transfers = 2
     var requestsPerBatch = 24
     var requiredRouteID: String? = nil
+    /// Hora de salida para los horarios publicados (nil = ahora).
+    var departure: Date? = nil
 }
 
 enum TripLeg: Codable, Sendable {
@@ -539,9 +541,10 @@ actor TripPlanner {
         generation = token
         if preparedGraph == nil {
             let source = network.services
+            let departure = preferences.departure ?? Date()
             let preparation = Task.detached(priority: .userInitiated) {
                 let services = try RouteAccess.services(source, origin: origin, destination: destination)
-                return Self.prepareGraph(services, origin: origin, destination: destination, departure: Date())
+                return Self.prepareGraph(services, origin: origin, destination: destination, departure: departure)
             }
             let prepared = try await withTaskCancellationHandler(operation: { try await preparation.value }, onCancel: { preparation.cancel() })
             guard generation == token else { throw CancellationError() }

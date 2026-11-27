@@ -193,6 +193,11 @@ enum RouteAccess {
         return best
     }
 
+    /// Prepara la red en segundo plano al abrir la app: la primera búsqueda ya no paga ese costo.
+    static func warm(_ source: [TripService]) {
+        _ = try? prepared(source)
+    }
+
     /// Servicios con puntos de acceso: los fijos de la red (cacheados) más los cercanos al origen y al destino de este viaje.
     static func services(_ source: [TripService], origin: GeoPoint, destination: GeoPoint) throws -> [TripService] {
         let base = try prepared(source)

@@ -164,6 +164,7 @@ private struct MapPanelShape: Shape {
 /// Logotipo BusBus (símbolo + nombre) en vectores; se tiñe con el estilo de primer plano.
 struct AppBrandTitle: View {
     var height: CGFloat = 20
+    var color: Color = .white
     @ScaledMetric(relativeTo: .headline) private var scale: CGFloat = 1
 
     var body: some View {
@@ -172,7 +173,7 @@ struct AppBrandTitle: View {
             Image("brand-mark").resizable().scaledToFit().frame(height: size * 1.25)
             Image("brand-wordmark").resizable().scaledToFit().frame(height: size)
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(color)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("BusBus")
         .accessibilityAddTraits(.isHeader)

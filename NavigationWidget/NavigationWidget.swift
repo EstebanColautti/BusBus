@@ -112,7 +112,61 @@ private struct LockScreenView: View {
     }
 }
 
-@main struct NavigationWidget: Widget {
+/// Widget de pantalla de inicio: Casa, Trabajo y buscar destino a un toque (abre BusBus con un enlace).
+struct ShortcutsWidget: Widget {
+    struct Entry: TimelineEntry { let date: Date }
+    struct Provider: TimelineProvider {
+        func placeholder(in context: Context) -> Entry { Entry(date: .now) }
+        func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) { completion(Entry(date: .now)) }
+        func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
+            completion(Timeline(entries: [Entry(date: .now)], policy: .never))
+        }
+    }
+
+    private struct Shortcut: View {
+        let title: String
+        let symbol: String
+        let url: String
+        var body: some View {
+            Link(destination: URL(string: url)!) {
+                HStack(spacing: 8) {
+                    Image(systemName: symbol).font(.subheadline.weight(.semibold))
+                        .frame(width: 30, height: 30)
+                        .background(Brand.accent.opacity(0.25), in: Circle())
+                    Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .padding(8)
+                .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+        }
+    }
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "BusBusShortcuts", provider: Provider()) { _ in
+            VStack(alignment: .leading, spacing: 8) {
+                Text("BusBus").font(.caption.weight(.bold)).foregroundStyle(Brand.accent)
+                Shortcut(title: "Casa", symbol: "house.fill", url: "busbus://ir/casa")
+                Shortcut(title: "Trabajo", symbol: "briefcase.fill", url: "busbus://ir/trabajo")
+                Shortcut(title: "Buscar", symbol: "magnifyingglass", url: "busbus://buscar")
+            }
+            .foregroundStyle(.white)
+            .containerBackground(Brand.background, for: .widget)
+        }
+        .configurationDisplayName("Ir con BusBus")
+        .description("Tu casa, tu trabajo o un destino nuevo a un toque.")
+        .supportedFamilies([.systemSmall])
+    }
+}
+
+@main struct BusBusWidgets: WidgetBundle {
+    var body: some Widget {
+        NavigationWidget()
+        ShortcutsWidget()
+    }
+}
+
+struct NavigationWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: NavigationAttributes.self) { context in
             LockScreenView(context: context)

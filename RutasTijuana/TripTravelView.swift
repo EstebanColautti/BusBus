@@ -483,6 +483,7 @@ struct TripTravelView: View {
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var stopNames: [String: String] = [:]
+    @State private var showingSteps = false
     @AccessibilityFocusState private var stageFocused: Bool
     init(trip: PlannedTrip, destinationName: String = "Destino", resume: TripSnapshot? = nil, onReplan: ((GeoPoint) -> Void)? = nil,
          inlineFinish: @escaping () -> Void, onStageChange: ((Int) -> Void)? = nil) {
@@ -540,9 +541,54 @@ struct TripTravelView: View {
         .accessibilityIdentifier("trip-stage-strip")
     }
 
+    private var shareText: String {
+        let seconds: Double? = {
+            guard let leg = model.leg else { return nil }
+            switch leg {
+            case .walk(_, _, let route): return model.remainingSeconds(stageSeconds: model.walkSeconds(route), waiting: false)
+            case .ride:
+                let meters = model.remaining ?? leg.distance ?? 0
+                return model.remainingSeconds(stageSeconds: model.rideSeconds ?? meters / TripCost.ridingSpeed, waiting: !model.aboard)
+            }
+        }()
+        let arrival = seconds.map { ", llego a las " + WalkingFormat.arrival(after: $0) } ?? ""
+        return "Voy en camino a " + destinationName + arrival + " (BusBus)."
+    }
+
+    /// Todas las indicaciones de la caminata, al tocar la indicación actual.
+    private func stepsSheet(_ steps: [String]) -> some View {
+        NavigationStack {
+            List {
+                ForEach(Array(steps.enumerated()), id: \.offset) { step in
+                    Label {
+                        Text(step.element).font(AppDesign.body)
+                    } icon: {
+                        Image(systemName: WalkingFormat.turnSymbol(step.element)).foregroundStyle(AppDesign.primaryInk)
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+            .navigationTitle("Indicaciones")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Listo") { showingSteps = false } }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
     private var header: some View {
         HStack(spacing: 12) {
             stageStrip
+            // Compartir la llegada: «Voy a Plaza Río con BusBus, llego a las 15:18».
+            ShareLink(item: shareText) {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 44, height: 44)
+            }
+            .foregroundStyle(AppDesign.secondaryInk)
+            .accessibilityLabel("Compartir llegada")
+            .accessibilityIdentifier("trip-share")
             Button("Finalizar viaje", systemImage: "xmark") { confirmFinish = true }
                 .buttonStyle(AppIconButtonStyle())
                 .foregroundStyle(AppDesign.secondaryInk)
@@ -570,6 +616,10 @@ struct TripTravelView: View {
                         fill: AppNoticeTone.caution.accent, ink: AppDesign.header,
                         title: steps.first ?? (nextLegIsRide ? "Camina a la parada" : "Camina a tu destino"),
                         detail: nextLegIsRide ? "a la parada" : nil)
+                .contentShape(Rectangle())
+                .onTapGesture { if steps.count > 1 { showingSteps = true } }
+                .accessibilityAction(named: "Ver todas las indicaciones") { showingSteps = true }
+                .sheet(isPresented: $showingSteps) { stepsSheet(steps) }
             figures(seconds: model.walkSeconds(route), meters: model.walkRemaining ?? route.length, waiting: false)
             if steps.count > 1 {
                 HStack(spacing: 10) {
