@@ -38,42 +38,20 @@ private struct MainTabs: View {
     @State private var keyboardVisible = false
     @AppStorage("welcome-seen") private var welcomeSeen = false
     @ObservedObject private var requests = TripRequests.shared
-    @ObservedObject private var repository = CatalogRepository.shared
-
     var body: some View {
         ZStack(alignment: .bottom) {
-            TabView(selection: Binding(get: { tabs.selected }, set: { tabs.open($0) })) {
-                NavigationStack {
-                    CatalogView(routesTab: true)
-                        .toolbarBackground(AppDesign.header, for: .navigationBar)
-                        .toolbarBackground(.visible, for: .navigationBar)
-                        .toolbarColorScheme(.dark, for: .navigationBar)
-                }
-                .padding(.bottom, keyboardVisible ? 0 : dockHeight)
-                .toolbar(.hidden, for: .tabBar)
-                // Sin .id: recrear el NavigationStack durante su maquetación aborta en iOS 18.
-                .environment(\.tabReset, tabs.resets[.routes, default: 0])
-                .tag(AppDestination.routes)
-
-                integratedPlanner
-                    .safeAreaPadding(.bottom, dockHeight)
-                    // Inicio no se reacomoda con el teclado: el mapa y el panel quedan quietos detrás.
-                    .ignoresSafeArea(.keyboard, edges: .bottom)
-                    .toolbar(.hidden, for: .tabBar)
-                    .id("home-\(tabs.resets[.home, default: 0])")
-                    .tag(AppDestination.home)
-
-                NavigationStack {
-                    CatalogView(favoritesOnly: true)
-                        .toolbarBackground(AppDesign.header, for: .navigationBar)
-                        .toolbarBackground(.visible, for: .navigationBar)
-                        .toolbarColorScheme(.dark, for: .navigationBar)
-                }
-                    .padding(.bottom, keyboardVisible ? 0 : dockHeight)
-                    .toolbar(.hidden, for: .tabBar)
-                    .environment(\.tabReset, tabs.resets[.favorites, default: 0])
-                    .tag(AppDestination.favorites)
+            // Las tres pestañas quedan montadas y solo se ocultan. Con TabView, al salir de Inicio el sistema
+            // sacaba el mapa de la ventana y al volver MapKit lo cargaba de nuevo; además cada cambio redibujaba
+            // las pantallas. Cada pestaña se crea la primera vez que se abre.
+            PersistentTabs(selected: tabs.selected, visited: tabs.visited) { destination in
+                // Cada pestaña vive en su propio controlador: el entorno de esta vista no le llega solo.
+                AnyView(tabContent(destination)
+                    .font(AppDesign.body)
+                    .tint(AppDesign.primaryInk)
+                    .environment(\.appTabs, tabs)
+                    .environment(\.activeAppDestination, tabs.selected))
             }
+            .ignoresSafeArea()
 
             AppDock(selection: tabs.selected, confirmsSelection: tabs.selected == .home && tabs.tripActive,
                     confirmsReselectionOnly: true, onSelect: tabs.open)
@@ -100,11 +78,24 @@ private struct MainTabs: View {
         .tint(AppDesign.primaryInk)
     }
 
-    private var integratedPlanner: some View {
-        TripPlannerView(
-            catalog: repository.catalog ?? RouteCatalog(schemaVersion: 1, version: "", publishable: false,
-                                                        licenseStatus: "", groups: [], features: [])
-        )
+    @ViewBuilder private func tabContent(_ destination: AppDestination) -> some View {
+        switch destination {
+        case .routes:
+            RoutesTab()
+                .padding(.bottom, keyboardVisible ? 0 : dockHeight)
+                // Sin .id: recrear el NavigationStack durante su maquetación aborta en iOS 18.
+                .environment(\.tabReset, tabs.resets[.routes, default: 0])
+        case .home:
+            HomeTab()
+                .safeAreaPadding(.bottom, dockHeight)
+                // Inicio no se reacomoda con el teclado: el mapa y el panel quedan quietos detrás.
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .id("home-\(tabs.resets[.home, default: 0])")
+        case .favorites:
+            FavoritesTab()
+                .padding(.bottom, keyboardVisible ? 0 : dockHeight)
+                .environment(\.tabReset, tabs.resets[.favorites, default: 0])
+        }
     }
 
     private static let permissionManager = CLLocationManager()
@@ -117,6 +108,85 @@ private struct MainTabs: View {
         #else
         return false
         #endif
+    }
+}
+
+/// Pestañas montadas a la vez, cada una en su controlador. La oculta queda con `isHidden`: UIKit la saca de
+/// VoiceOver y de los toques (con `opacity` en SwiftUI sus mapas, campos y tarjetas seguían expuestos), pero sigue
+/// en la ventana, así que su mapa no se vuelve a cargar al regresar.
+private struct PersistentTabs: UIViewControllerRepresentable {
+    let selected: AppDestination
+    let visited: Set<AppDestination>
+    let content: (AppDestination) -> AnyView
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        for destination in AppDestination.allCases where destination == selected || visited.contains(destination) {
+            controller.show(destination, content(destination), visible: destination == selected)
+        }
+    }
+
+    final class Controller: UIViewController {
+        private var hosts: [AppDestination: UIHostingController<AnyView>] = [:]
+
+        override func loadView() {
+            view = UIView()
+            view.backgroundColor = .systemBackground
+        }
+
+        func show(_ destination: AppDestination, _ root: AnyView, visible: Bool) {
+            let host: UIHostingController<AnyView>
+            if let existing = hosts[destination] {
+                host = existing
+                host.rootView = root
+            } else {
+                host = UIHostingController(rootView: root)
+                addChild(host)
+                host.view.frame = view.bounds
+                host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                view.addSubview(host.view)
+                host.didMove(toParent: self)
+                hosts[destination] = host
+            }
+            guard host.view.isHidden == visible else { return }
+            host.view.isHidden = !visible
+            if visible { view.bringSubviewToFront(host.view) }
+        }
+    }
+}
+
+/// Pestañas sin datos de entrada: al cambiar de pestaña SwiftUI no vuelve a evaluarlas (antes Inicio recibía el
+/// catálogo como valor y se redibujaba entero en cada toque del dock).
+private struct HomeTab: View {
+    @ObservedObject private var repository = CatalogRepository.shared
+    var body: some View {
+        TripPlannerView(
+            catalog: repository.catalog ?? RouteCatalog(schemaVersion: 1, version: "", publishable: false,
+                                                        licenseStatus: "", groups: [], features: [])
+        )
+    }
+}
+
+private struct RoutesTab: View {
+    var body: some View {
+        NavigationStack {
+            CatalogView(routesTab: true)
+                .toolbarBackground(AppDesign.header, for: .navigationBar)
+                .toolbarBackground(.visible, for: .navigationBar)
+                .toolbarColorScheme(.dark, for: .navigationBar)
+        }
+    }
+}
+
+private struct FavoritesTab: View {
+    var body: some View {
+        NavigationStack {
+            CatalogView(favoritesOnly: true)
+                .toolbarBackground(AppDesign.header, for: .navigationBar)
+                .toolbarBackground(.visible, for: .navigationBar)
+                .toolbarColorScheme(.dark, for: .navigationBar)
+        }
     }
 }
 

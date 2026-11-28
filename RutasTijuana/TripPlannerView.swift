@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import MapKit
 import Accessibility
 import CoreLocation
@@ -549,14 +550,12 @@ struct TripPlannerView: View {
             .animation(homeMotion, value: working)
         }
         .tint(AppDesign.primaryInk)
-        .onAppear {
-            restoreTrip()
-            #if DEBUG
-            let arguments = ProcessInfo.processInfo.arguments
-            if arguments.contains("--ui-testing") { return }
-            #endif
-            location.request(continuously: true)
-            if !useCurrentOrigin && origin != nil && destination != nil && trip == nil { calculate() }
+        .onAppear(perform: homeAppeared)
+        // Las pestañas quedan montadas: al ir a otra se libera lo mismo que antes al desaparecer, y al volver se
+        // retoma, sin recrear el mapa.
+        .onReceive(appTabs.map { $0.$selected.removeDuplicates().dropFirst().eraseToAnyPublisher() }
+                   ?? Empty().eraseToAnyPublisher()) { destination in
+            if destination == .home { homeAppeared() } else { homeDisappeared() }
         }
         .onChange(of: travelling) { _, active in appTabs?.tripActive = active }
         // Al volver a la app se pide una ubicación nueva y, sin destino, el mapa vuelve a centrarse en ti.
@@ -613,14 +612,26 @@ struct TripPlannerView: View {
                 if destination != nil { calculate() }
             }
         }
-        .onDisappear {
-            location.cancel()
-            homeMapTap?.cancel()
-            cancelPlaceLookup()
-            searchDelay?.cancel()
-            search?.cancel()
-            if !travelling { invalidate() }
-        }
+        .onDisappear(perform: homeDisappeared)
+    }
+
+    private func homeAppeared() {
+        restoreTrip()
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--ui-testing") { return }
+        #endif
+        location.request(continuously: true)
+        if !useCurrentOrigin && origin != nil && destination != nil && trip == nil { calculate() }
+    }
+
+    private func homeDisappeared() {
+        location.cancel()
+        homeMapTap?.cancel()
+        cancelPlaceLookup()
+        searchDelay?.cancel()
+        search?.cancel()
+        if !travelling { invalidate() }
     }
 
     private func resizeHomePanel(up: Bool, canExpand: Bool) {

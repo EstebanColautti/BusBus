@@ -119,6 +119,8 @@ import Foundation
 
     /// Descarta la búsqueda y sus opciones (otro origen, otro destino u otra ruta pedida).
     func invalidate() {
+        // Sin nada que descartar no se publica nada: salir de Inicio ya no redibuja la pantalla oculta.
+        guard planner != nil || query != nil || trip != nil || working || !message.isEmpty || walkOnly != nil else { return }
         task?.cancel()
         alternativeTask?.cancel()
         walkTask?.cancel()

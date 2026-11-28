@@ -234,11 +234,15 @@ extension EnvironmentValues {
     /// Toques sobre la pestaña ya activa: las pantallas vuelven a su raíz.
     @Published private(set) var resets: [AppDestination: Int] = [:]
 
+    /// Pestañas ya abiertas: siguen montadas aunque no se vean.
+    private(set) var visited: Set<AppDestination> = [.home]
+
     func open(_ destination: AppDestination) {
         if selected == destination {
             if destination == .home { tripActive = false }
             resets[destination, default: 0] += 1
         } else {
+            visited.insert(destination)
             selected = destination
         }
     }
