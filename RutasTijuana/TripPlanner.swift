@@ -468,11 +468,22 @@ actor TripPlanner {
     }
 
     private enum CachedWalk { case route(WalkingRoute), unavailable }
+    /// Clave de una caminata por sus coordenadas exactas (antes era texto armado en cada consulta).
+    private struct WalkKey: Hashable {
+        let a: UInt64, b: UInt64, c: UInt64, d: UInt64
+        var text: String { "\(a):\(b)|\(c):\(d)" }
+    }
+    private struct NeighborKey: Hashable { let stop: Int; let radius: Double }
     private let network: TripNetwork
     private let provider: any TripWalkingProvider
     private let preferences: TripPreferences
     private let transferCache: TripTransferCache?
-    private var walking: [String: CachedWalk] = [:]
+    private var walking: [WalkKey: CachedWalk] = [:]
+    /// Hay alguna caminata imposible: solo entonces vale la pena consultarlas al elegir candidatos.
+    private var unavailableWalks = false
+    /// Paradas cercanas a cada parada, ordenadas por distancia, por radio. No dependen de la etiqueta:
+    /// se ordenan una vez por consulta (antes, una vez por cada etiqueta que caminaba).
+    private var neighbors: [NeighborKey: [(target: Int, chord: Double)]] = [:]
     private var rideDistances: [RideKey: Double] = [:]
     private var generation = UUID()
     private var queryOrigin: GeoPoint?
@@ -531,6 +542,8 @@ actor TripPlanner {
               preferences.transfers >= 0, preferences.requestsPerBatch > 0 else { throw TripPlanningError.invalidInput }
         if queryOrigin != origin || queryDestination != destination {
             walking.removeAll()
+            unavailableWalks = false
+            neighbors.removeAll()
             rideDistances.removeAll()
             queryOrigin = origin
             queryDestination = destination
@@ -559,11 +572,9 @@ actor TripPlanner {
         let distanceToDestination = graph.distanceToDestination
         let services = graph.services
         let departures = graph.departures
-        func walkKey(_ from: GeoPoint, _ to: GeoPoint) -> String {
-            func coordinate(_ point: GeoPoint) -> String {
-                "\(point.latitude.bitPattern):\(point.longitude.bitPattern)"
-            }
-            return coordinate(from) + "|" + coordinate(to)
+        let minimumWait = graph.waits.min() ?? 0
+        func walkKey(_ from: GeoPoint, _ to: GeoPoint) -> WalkKey {
+            WalkKey(a: from.latitude.bitPattern, b: from.longitude.bitPattern, c: to.latitude.bitPattern, d: to.longitude.bitPattern)
         }
         /// Apple ajusta los extremos a la calle más cercana; se unen a la parada o al punto exacto con un tramo recto
         /// (y su tiempo a pie). Si quedan a más de 250 m, el camino no sirve para esa conexión.
@@ -603,7 +614,14 @@ actor TripPlanner {
         // La heurística (distancia en línea recta a la velocidad del transporte) nunca sobrestima, así que A* sigue siendo óptimo.
         func score(_ label: Label) -> Priority {
             let transfers = max(0, label.boardings - (label.service != nil || label.stop == final ? 1 : 0))
-            let remaining = max(0, distanceToDestination[label.stop] - 50) / graph.fastest
+            let gap = max(0, distanceToDestination[label.stop] - 50)
+            var remaining = gap / graph.fastest
+            // A pie fuera del destino: o caminas hasta él, o esperas al menos la espera más corta de la red para
+            // subir a algo. Sigue sin sobrestimar (A* óptimo), pero descarta muchas más caminatas inútiles.
+            if label.service == nil && label.stop != final && gap > 0 {
+                let board = minimumWait + remaining
+                remaining = label.boardings > 0 ? min(gap / TripCost.walkingSpeed, board) : board
+            }
             let cost = label.walking / TripCost.walkingSpeed + label.rideTime
                 + label.waitTime + Double(transfers) * TripCost.transferPenalty
                 + label.excessWalking / TripCost.walkingSpeed + Double(max(0, transfers - preferences.transfers)) * TripCost.extraTransferPenalty
@@ -642,6 +660,15 @@ actor TripPlanner {
             }
             return result
         }
+        func dominated(_ key: StateKey, _ cost: Double) -> Bool {
+            for boardings in 0...key.boardings {
+                for required in key.required ? [true] : [true, false] where boardings < key.boardings || required != key.required {
+                    if let other = best[StateKey(stop: key.stop, service: key.service, boardings: boardings, required: required)],
+                       other <= cost + 0.000001 { return true }
+                }
+            }
+            return false
+        }
         func enqueueWalk(from source: WalkSource) {
             let current = source.label
             let startVector = unitVectors[current.stop]
@@ -661,13 +688,29 @@ actor TripPlanner {
             var selected: Int?
             while selected == nil {
                 if source.built != source.radius {
-                    // Se arma la lista del radio una sola vez; los ya elegidos o descartados no vuelven.
-                    let candidates = source.radius >= 3200 ? Array(points.indices) : pointIndex.nearby(points[current.stop], radius: source.radius) + [final]
-                    var seen = Set<Int>()
-                    source.queue = candidates.compactMap { target in
-                        guard seen.insert(target).inserted, !source.excluded.contains(target), !source.rejected.contains(target) else { return nil }
-                        return (target, chord(target))
-                    }.sorted { $0.chord != $1.chord ? $0.chord < $1.chord : $0.target < $1.target }
+                    // Candidatos por anillos (800 m, 1,6 km, 3,2 km, 6,4 km y luego todos), cada uno ordenado por cercanía.
+                    // Antes, al pasar de 1,6 km se ordenaban de golpe todas las paradas de la red (17 mil) por cada parada.
+                    // Los anillos no dependen de la etiqueta: se guardan por parada para toda la consulta.
+                    let key = NeighborKey(stop: current.stop, radius: source.radius)
+                    if let cached = neighbors[key] {
+                        source.queue = cached
+                    } else {
+                        // Límites del anillo como cuerda al cuadrado (la misma medida que el orden): sin trigonometría por candidato.
+                        func limit(_ meters: Double) -> Double {
+                            guard meters.isFinite else { return .infinity }
+                            let chord = 2 * sin(max(0, meters) / (2 * 6_371_000))
+                            return chord * chord
+                        }
+                        let lower = source.radius.isInfinite ? limit(6400) : source.radius <= 800 ? -1 : limit(source.radius / 2)
+                        let upper = limit(source.radius)
+                        let candidates = source.radius.isInfinite ? Array(points.indices) : pointIndex.nearby(points[current.stop], radius: source.radius)
+                        let ring = candidates.compactMap { target -> (target: Int, chord: Double)? in
+                            let squared = chord(target)
+                            return squared > lower && squared <= upper ? (target, squared) : nil
+                        }.sorted { $0.chord != $1.chord ? $0.chord < $1.chord : $0.target < $1.target }
+                        neighbors[key] = ring
+                        source.queue = ring
+                    }
                     source.cursor = 0
                     source.built = source.radius
                 }
@@ -675,18 +718,15 @@ actor TripPlanner {
                     let candidate = source.queue[source.cursor]
                     if source.excluded.contains(candidate.target) || source.rejected.contains(candidate.target) { source.cursor += 1; continue }
                     guard valid(candidate.target, candidate.chord) else { source.rejected.insert(candidate.target); source.cursor += 1; continue }
-                    if case .unavailable = walking[walkKey(points[current.stop], points[candidate.target])] {
+                    if unavailableWalks, case .unavailable = walking[walkKey(points[current.stop], points[candidate.target])] {
                         source.excluded.insert(candidate.target); source.cursor += 1; continue
                     }
                     selected = candidate.target
                     break
                 }
-                if let target = selected, source.radius < 3200, points[current.stop].distance(to: points[target]) > source.radius {
-                    selected = nil
-                }
                 if selected == nil {
-                    guard source.radius < 3200 else { return }
-                    source.radius *= 2
+                    guard !source.radius.isInfinite else { return }
+                    source.radius = source.radius >= 6400 ? .infinity : source.radius * 2
                 }
             }
             guard let target = selected else { return }
@@ -745,6 +785,9 @@ actor TripPlanner {
             let stateKey = StateKey(stop: current.stop, service: current.service, boardings: current.boardings, required: hasRequiredRoute)
             let cost = entry.priority.cost
             if let previous = best[stateKey], previous <= cost + 0.000001 { continue }
+            // Dominancia: el mismo punto con menos abordajes (o ya con la ruta pedida) y costo menor o igual
+            // siempre termina mejor, porque los transbordos solo suman. Antes se expandían como estados aparte.
+            if dominated(stateKey, cost) { continue }
             best[stateKey] = cost
             if current.stop == final && current.boardings > 0 && hasRequiredRoute {
                 var candidateResolved = false
@@ -760,13 +803,15 @@ actor TripPlanner {
                 var unavailable = false
                 let candidateLegs = Self.legs(of: current.trail, points: points, services: services)
                 let validationOrder = Self.validationOrder(candidateLegs, origin: origin, destination: destination)
+                // Las caminatas se piden de a una, de la más dudosa a la más segura: si una no existe se corta ahí.
+                // (Pedirlas en paralelo hacía que MapKit devolviera respuestas vacías o de otro par de puntos.)
                 for item in validationOrder {
                     let leg = candidateLegs[item.index]
                     guard case .walk(let from, let to, _) = leg else { legs.append((item.index, leg)); continue }
                     let key = walkKey(from, to)
                     if walking[key] == nil {
                         let reusable = from != origin && to != destination ? transferCache : nil
-                        let cacheKey = network.version + "|" + key
+                        let cacheKey = network.version + "|" + key.text
                         let cached = await reusable?.route(for: cacheKey)
                         try Task.checkCancellation()
                         guard generation == token else { throw CancellationError() }
@@ -787,6 +832,7 @@ actor TripPlanner {
                                 guard generation == token else { throw CancellationError() }
                             } else {
                                 walking[key] = .unavailable
+                                unavailableWalks = true
                             }
                         }
                     }
