@@ -474,6 +474,10 @@ actor TripPlanner {
         var text: String { "\(a):\(b)|\(c):\(d)" }
     }
     private struct NeighborKey: Hashable { let stop: Int; let radius: Double }
+    private struct PointKey: Hashable {
+        let latitude: UInt64, longitude: UInt64
+        init(_ point: GeoPoint) { latitude = point.latitude.bitPattern; longitude = point.longitude.bitPattern }
+    }
     private let network: TripNetwork
     private let provider: any TripWalkingProvider
     private let preferences: TripPreferences
@@ -484,6 +488,9 @@ actor TripPlanner {
     /// Paradas cercanas a cada parada, ordenadas por distancia, por radio. No dependen de la etiqueta:
     /// se ordenan una vez por consulta (antes, una vez por cada etiqueta que caminaba).
     private var neighbors: [NeighborKey: [(target: Int, chord: Double)]] = [:]
+    /// Caminatas ya medidas por Apple Maps en esta consulta, por cada extremo. Sirven para estimar las vecinas:
+    /// si llegar a una parada cuesta 469 m, a la de al lado (a 25 m) no cuesta 74 m como dice la línea recta.
+    private var measured: [PointKey: [(point: GeoPoint, meters: Double)]] = [:]
     private var rideDistances: [RideKey: Double] = [:]
     private var generation = UUID()
     private var queryOrigin: GeoPoint?
@@ -544,6 +551,7 @@ actor TripPlanner {
             walking.removeAll()
             unavailableWalks = false
             neighbors.removeAll()
+            measured.removeAll()
             rideDistances.removeAll()
             queryOrigin = origin
             queryDestination = destination
@@ -669,6 +677,25 @@ actor TripPlanner {
             }
             return false
         }
+        func remember(_ from: GeoPoint, _ to: GeoPoint, _ meters: Double) {
+            measured[PointKey(from), default: []].append((to, meters))
+            measured[PointKey(to), default: []].append((from, meters))
+        }
+        /// Línea recta, salvo que una caminata medida desde el mismo punto hacia una parada cercana (≤ 300 m)
+        /// muestre que hay que rodear: entonces al menos lo medido menos la separación entre las paradas.
+        func walkEstimate(_ from: GeoPoint, _ to: GeoPoint) -> Double {
+            var value = max(0, from.distance(to: to) - 50)
+            guard !measured.isEmpty else { return value }
+            for known in measured[PointKey(from)] ?? [] {
+                let gap = to.distance(to: known.point)
+                if gap <= 300 { value = max(value, known.meters - gap - 50) }
+            }
+            for known in measured[PointKey(to)] ?? [] {
+                let gap = from.distance(to: known.point)
+                if gap <= 300 { value = max(value, known.meters - gap - 50) }
+            }
+            return value
+        }
         func enqueueWalk(from source: WalkSource) {
             let current = source.label
             let startVector = unitVectors[current.stop]
@@ -732,7 +759,7 @@ actor TripPlanner {
             guard let target = selected else { return }
             source.excluded.insert(target)
             for departure in departures[target] ?? [] { source.excludedServices.insert(departure.service) }
-            let estimate = max(0, points[current.stop].distance(to: points[target]) - 50)
+            let estimate = walkEstimate(points[current.stop], points[target])
             var next = current
             next.stop = target
             next.service = nil
@@ -799,6 +826,7 @@ actor TripPlanner {
                 }
                 var legs: [(index: Int, leg: TripLeg)] = []
                 var meters = 0.0
+                var excess = 0.0
                 var exceeded = max(0, current.boardings - 1) > preferences.transfers
                 var unavailable = false
                 let candidateLegs = Self.legs(of: current.trail, points: points, services: services)
@@ -817,6 +845,7 @@ actor TripPlanner {
                         guard generation == token else { throw CancellationError() }
                         if let cached {
                             walking[key] = .route(cached)
+                            remember(from, to, cached.length)
                         } else {
                             guard requests < preferences.requestsPerBatch, clock.now < deadline else { return .paused }
                             requests += 1
@@ -827,6 +856,7 @@ actor TripPlanner {
                             guard generation == token else { throw CancellationError() }
                             if let response, let fitted = normalized(response, from: from, to: to) {
                                 walking[key] = .route(fitted)
+                                remember(from, to, fitted.length)
                                 await reusable?.store(fitted, for: cacheKey)
                                 try Task.checkCancellation()
                                 guard generation == token else { throw CancellationError() }
@@ -838,6 +868,7 @@ actor TripPlanner {
                     }
                     guard case .route(let route) = walking[key] else { unavailable = true; break }
                     meters += route.length
+                    excess += max(0, route.length - preferences.walkingMeters)
                     exceeded = exceeded || route.length > preferences.walkingMeters
                     if route.length > 1 { legs.append((item.index, .walk(from: from, to: to, route: route))) }
                 }
@@ -846,6 +877,17 @@ actor TripPlanner {
                     best.removeAll()
                     frontier.removeAll()
                     push(initial)
+                    continue
+                }
+                // Con las caminatas reales (rodear calles, puentes o bulevares) el viaje puede dejar de ser el mejor:
+                // vuelve a la cola con su costo real y solo se entrega si sigue saliendo primero. Antes se entregaba
+                // igual, aunque otra opción ya fuera más rápida y con menos caminata.
+                let added = (meters - current.walking + excess - current.excessWalking) / TripCost.walkingSpeed
+                if added > 1 {
+                    current.walking = meters
+                    current.excessWalking = excess
+                    best.removeValue(forKey: stateKey)
+                    push(current)
                     continue
                 }
                 finished = true

@@ -798,6 +798,44 @@ print("Pruebas de imágenes correctas")
 }
 try await testCalculatedTransfers()
 
+/// Como Apple Maps cuando hay que rodear un bulevar: la caminata real es mucho más larga que la línea recta.
+final class DetourTripWalkingProvider: TripWalkingProvider, @unchecked Sendable {
+    let from: GeoPoint, to: GeoPoint
+    init(from: GeoPoint, to: GeoPoint) { self.from = from; self.to = to }
+    func route(from start: GeoPoint, to end: GeoPoint) async throws -> WalkingRoute? {
+        if start == from && end == to {
+            let detour = GeoPoint(latitude: start.latitude, longitude: start.longitude + 0.01)
+            return WalkingRoute(points: [start, detour, end], steps: [], duration: 1500)
+        }
+        return WalkingRoute(points: [start, end], steps: [], duration: start.distance(to: end) / TripCost.walkingSpeed)
+    }
+    func cancel() async {}
+}
+
+@MainActor func testRealWalksReorderOptions() async throws {
+    let origin = GeoPoint(latitude: 32, longitude: -117)
+    let destination = GeoPoint(latitude: 32.05, longitude: -117)
+    func stop(_ id: String, _ latitude: Double) -> TransitStop {
+        TransitStop(id: id, name: id, point: GeoPoint(latitude: latitude, longitude: -117))
+    }
+    // «fast» parece mejor en línea recta (paradas más cerca), pero llegar a su parada obliga a rodear ~1,9 km.
+    let fastStart = stop("fast-start", 32.001), slowStart = stop("slow-start", 32.002)
+    let services = [
+        TripService(id: "fast", name: "Fast", direction: nil, stops: [fastStart, stop("fast-end", 32.049)], circular: false),
+        TripService(id: "slow", name: "Slow", direction: nil, stops: [slowStart, stop("slow-end", 32.048)], circular: false),
+    ]
+    let planner = TripPlanner(network: .init(version: "detour", services: services),
+                              provider: DetourTripWalkingProvider(from: origin, to: fastStart.point))
+    guard case .found(let trip) = try await planner.searchContinuously(from: origin, to: destination, timeout: .seconds(30)) else {
+        fatalError("Both routes reach the destination")
+    }
+    let used = trip.legs.compactMap { leg -> String? in if case .ride(let service, _) = leg { return service.id }; return nil }
+    check(used == ["slow"], "A real walking detour must hand the trip to the option that is now better")
+    check(trip.walkingMeters < 1000, "The chosen option avoids the detour")
+    print("Pruebas de caminatas reales y orden de opciones correctas")
+}
+try await testRealWalksReorderOptions()
+
 func testPresentationRules() {
     check(WalkingFormat.turnSymbol("Gira a la izquierda en Calle 2") == "arrow.turn.up.left", "Giro a la izquierda en español")
     check(WalkingFormat.turnSymbol("Take a right onto Calle Emiliano Zapata") == "arrow.turn.up.right", "Giro a la derecha en inglés")
