@@ -13,6 +13,9 @@
 			</array>
 		</dict>
 	</array>
+	<!-- ProMotion: en iPhone las animaciones propias quedan en 60 Hz sin esta clave; con ella llegan a 120 Hz. -->
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<key>CFBundleLocalizations</key>
 	<array>
 		<string>es</string>

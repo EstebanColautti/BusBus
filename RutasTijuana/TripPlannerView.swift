@@ -555,7 +555,14 @@ struct TripPlannerView: View {
         // retoma, sin recrear el mapa.
         .onReceive(appTabs.map { $0.$selected.removeDuplicates().dropFirst().eraseToAnyPublisher() }
                    ?? Empty().eraseToAnyPublisher()) { destination in
-            if destination == .home { homeAppeared() } else { homeDisappeared() }
+            if destination == .home { homeAppeared() }
+            else {
+                // Después del cambio: liberar redibuja Inicio entero y en el mismo cuadro trababa el dock.
+                Task {
+                    try? await Task.sleep(for: .milliseconds(300))
+                    if appTabs?.selected != .home { homeDisappeared() }
+                }
+            }
         }
         .onChange(of: travelling) { _, active in appTabs?.tripActive = active }
         // Al volver a la app se pide una ubicación nueva y, sin destino, el mapa vuelve a centrarse en ti.

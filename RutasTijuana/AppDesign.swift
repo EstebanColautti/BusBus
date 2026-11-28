@@ -234,8 +234,13 @@ extension EnvironmentValues {
     /// Toques sobre la pestaña ya activa: las pantallas vuelven a su raíz.
     @Published private(set) var resets: [AppDestination: Int] = [:]
 
-    /// Pestañas ya abiertas: siguen montadas aunque no se vean.
-    private(set) var visited: Set<AppDestination> = [.home]
+    /// Pestañas ya montadas: siguen así aunque no se vean.
+    @Published private(set) var visited: Set<AppDestination> = [.home]
+
+    /// Monta una pestaña oculta antes de que se abra: crear Rutas al primer toque congelaba el cambio ~0,4 s.
+    func prepare(_ destination: AppDestination) {
+        visited.insert(destination)
+    }
 
     func open(_ destination: AppDestination) {
         if selected == destination {

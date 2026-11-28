@@ -59,6 +59,13 @@ private struct MainTabs: View {
                 .ignoresSafeArea(.keyboard, edges: .bottom)
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
+        .task {
+            // Con Inicio ya en pantalla se montan las otras pestañas, de a una, para que abrirlas sea inmediato.
+            for destination in [AppDestination.routes, .favorites] {
+                try? await Task.sleep(for: .seconds(1.5))
+                tabs.prepare(destination)
+            }
+        }
         .onOpenURL { url in if requests.handle(url) { tabs.open(.home) } }
         // Siri, el widget y «Ir con esta ruta» llevan a Inicio.
         .onChange(of: requests.place) { _, place in if place != nil && tabs.selected != .home { tabs.open(.home) } }
