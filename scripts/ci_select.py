@@ -7,7 +7,7 @@ import subprocess
 # Archivos que usan ambos trabajos: el web los prueba con Python y el nativo los ejecuta al compilar.
 SHARED_SCRIPTS = {'scripts/install_catalog.py', 'scripts/check_app_bundle.py', 'scripts/build_catalog.py',
                   'scripts/prepare_catalog.py', 'scripts/catalog_information.py', 'tests/catalog_http.py'}
-NATIVE_PREFIXES = ('RutasTijuana/', 'NavigationWidget/', 'Config/', 'RutasTijuana.xcodeproj/', 'RutasTijuanaUITests/', 'Catalog/')
+NATIVE_PREFIXES = ('BusBus/', 'NavigationWidget/', 'Config/', 'BusBus.xcodeproj/', 'BusBusUITests/', 'Catalog/')
 WEB_PREFIXES = ('admin/', 'preview/', 'shared/', 'supabase/')
 
 

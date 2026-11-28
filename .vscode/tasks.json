@@ -51,9 +51,9 @@
       "command": "xcodebuild",
       "args": [
         "-project",
-        "RutasTijuana.xcodeproj",
+        "BusBus.xcodeproj",
         "-scheme",
-        "RutasTijuana",
+        "BusBus",
         "-configuration",
         "Debug",
         "-destination",

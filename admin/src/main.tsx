@@ -18,7 +18,7 @@ function Login() {
     }
     return (
         <main className="access">
-            <p className="eyebrow">RUTAS TIJUANA</p>
+            <p className="eyebrow">BUSBUS</p>
             <h1>Administración</h1>
             <p>Acceso del equipo</p>
             <form onSubmit={submit}>
@@ -108,7 +108,7 @@ function SecondFactor({ onReady, invited }: { onReady: () => void; invited: bool
     }
     return (
         <main className="access">
-            <p className="eyebrow">RUTAS TIJUANA</p>
+            <p className="eyebrow">BUSBUS</p>
             <h1>Doble factor</h1>
             <p>Usa tu aplicación de autenticación.</p>
             {!factor ? (
@@ -220,7 +220,7 @@ function App() {
     if (!client)
         return (
             <main className="access">
-                <p className="eyebrow">RUTAS TIJUANA</p>
+                <p className="eyebrow">BUSBUS</p>
                 <h1>Administración local</h1>
                 <p>Inicia los servicios locales y configura la conexión para abrir el panel.</p>
             </main>

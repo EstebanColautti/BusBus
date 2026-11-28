@@ -127,8 +127,8 @@ jobs:
       - name: Release
         run: |
           set -o pipefail
-          xcodebuild -project RutasTijuana.xcodeproj -scheme RutasTijuana -configuration Release -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/Release" CATALOG_FIXTURE=NO CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build 2>&1 | tee "$RUNNER_TEMP/release.log"
-          python3 scripts/check_app_bundle.py "$RUNNER_TEMP/Release/Build/Products/Release-iphonesimulator/RutasTijuana.app"
+          xcodebuild -project BusBus.xcodeproj -scheme BusBus -configuration Release -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/Release" CATALOG_FIXTURE=NO CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build 2>&1 | tee "$RUNNER_TEMP/release.log"
+          python3 scripts/check_app_bundle.py "$RUNNER_TEMP/Release/Build/Products/Release-iphonesimulator/BusBus.app"
       - id: elapsed
         if: always()
         env:
@@ -179,14 +179,14 @@ jobs:
       - name: Compilar pruebas
         run: |
           set -o pipefail
-          xcodebuild build-for-testing -project RutasTijuana.xcodeproj -scheme RutasTijuana -destination "platform=iOS Simulator,id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/UITestBuild" CATALOG_FIXTURE=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO 2>&1 | tee "$RUNNER_TEMP/ui-build.log"
-          python3 scripts/check_app_bundle.py "$RUNNER_TEMP/UITestBuild/Build/Products/Debug-iphonesimulator/RutasTijuana.app"
-          python3 scripts/install_catalog.py --source Catalog --destination "$RUNNER_TEMP/UITestBuild/Build/Products/Debug-iphonesimulator/RutasTijuana.app/Full/Catalog.bundle"
+          xcodebuild build-for-testing -project BusBus.xcodeproj -scheme BusBus -destination "platform=iOS Simulator,id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/UITestBuild" CATALOG_FIXTURE=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO 2>&1 | tee "$RUNNER_TEMP/ui-build.log"
+          python3 scripts/check_app_bundle.py "$RUNNER_TEMP/UITestBuild/Build/Products/Debug-iphonesimulator/BusBus.app"
+          python3 scripts/install_catalog.py --source Catalog --destination "$RUNNER_TEMP/UITestBuild/Build/Products/Debug-iphonesimulator/BusBus.app/Full/Catalog.bundle"
       - name: Interfaz
         run: |
           set -o pipefail
           xcrun simctl bootstatus "$SIMULATOR" -b
-          xcodebuild test-without-building -project RutasTijuana.xcodeproj -scheme RutasTijuana -destination "platform=iOS Simulator,id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/UITestBuild" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/UITests.xcresult" CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/ui-tests.log"
+          xcodebuild test-without-building -project BusBus.xcodeproj -scheme BusBus -destination "platform=iOS Simulator,id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/UITestBuild" -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/UITests.xcresult" CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/ui-tests.log"
       - name: Capturas y resumen
         if: always()
         run: |

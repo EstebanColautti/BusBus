@@ -331,7 +331,7 @@ export function Editor({ service, onSignOut }: { service: CatalogAPI; onSignOut:
         <>
             <header>
                 <div>
-                    <p className="eyebrow">RUTAS TIJUANA</p>
+                    <p className="eyebrow">BUSBUS</p>
                     <h1>Catálogo</h1>
                 </div>
                 <div className="actions">

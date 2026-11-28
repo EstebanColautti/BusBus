@@ -31,27 +31,27 @@ LOGIC_FILES = {
 
 # Área de la app → pruebas de interfaz, de la más a la menos representativa.
 UI_AREAS = [
-    (r'RutasTijuana/(AppDesign|RutasTijuanaApp)\.swift$|RutasTijuana/(Assets\.xcassets|Typography)/',
+    (r'BusBus/(AppDesign|BusBusApp)\.swift$|BusBus/(Assets\.xcassets|Typography)/',
      ['testMainNavigation', 'testDockSelectionStaysPutWithKeyboard', 'testCurrentScreensAccessibilityAudit']),
-    (r'RutasTijuana/(TripPlannerView|TripSearchSession|LocationService)\.swift$',
+    (r'BusBus/(TripPlannerView|TripSearchSession|LocationService)\.swift$',
      ['testMainNavigation', 'testDockFinishesActiveTrip']),
-    (r'RutasTijuana/(TripTravelView|TransitProgress|NavigationActivityController|NavigationAttributes)\.swift$',
+    (r'BusBus/(TripTravelView|TransitProgress|NavigationActivityController|NavigationAttributes)\.swift$',
      ['testDockFinishesActiveTrip', 'testHomeWalkingBadge']),
-    (r'RutasTijuana/(TripPlanner|RouteAccess|TransitRoute)\.swift$',
+    (r'BusBus/(TripPlanner|RouteAccess|TransitRoute)\.swift$',
      ['testDockFinishesActiveTrip']),
-    (r'RutasTijuana/(WalkingNavigation|WalkingNavigationView|AppleWalkingNavigation)\.swift$',
+    (r'BusBus/(WalkingNavigation|WalkingNavigationView|AppleWalkingNavigation)\.swift$',
      ['testHomeWalkingBadge']),
-    (r'RutasTijuana/CatalogView\.swift$',
+    (r'BusBus/CatalogView\.swift$',
      ['testRoutesInlineSearchAndTools', 'testListsLifecycle', 'testFavoritesTabFromRouteCard', 'testRoutesServicesWithNotices']),
-    (r'RutasTijuana/(RouteCatalog|CatalogRepository|CatalogPackage|CatalogPublic|CatalogCache|CatalogSync|CatalogPhoto|FavoriteRoutes)\.swift$',
+    (r'BusBus/(RouteCatalog|CatalogRepository|CatalogPackage|CatalogPublic|CatalogCache|CatalogSync|CatalogPhoto|FavoriteRoutes)\.swift$',
      ['testRoutesTabAndLists', 'testCatalogPersistsAcrossLaunches']),
     (r'^Catalog/',
      ['testFullCatalogOffline']),
-    (r'^(Config/|RutasTijuana\.xcodeproj/)',
+    (r'^(Config/|BusBus\.xcodeproj/)',
      ['testMainNavigation']),
 ]
 
-NATIVE = re.compile(r'^(RutasTijuana/|NavigationWidget/|Config/|RutasTijuana\.xcodeproj/|RutasTijuanaUITests/|Catalog/)')
+NATIVE = re.compile(r'^(BusBus/|NavigationWidget/|Config/|BusBus\.xcodeproj/|BusBusUITests/|Catalog/)')
 PYTHON = re.compile(r'^(scripts/.*\.py|tests/.*\.py|Catalog/)')
 WEB = re.compile(r'^(admin/|preview/|shared/|supabase/|tests/.*\.(ts|tsx|cjs)$|package\.json|pnpm-lock\.yaml)')
 
@@ -74,7 +74,7 @@ def plan(paths, ui_diff='', limit=4):
         name = path.rsplit('/', 1)[-1]
         if path.endswith('.md'):
             continue
-        if path == 'tests/main.swift' or path == 'scripts/test-logic.sh' or (path.startswith('RutasTijuana/') and name in LOGIC_FILES):
+        if path == 'tests/main.swift' or path == 'scripts/test-logic.sh' or (path.startswith('BusBus/') and name in LOGIC_FILES):
             result['logic'] = True
         if PYTHON.search(path):
             result['python'] = True
@@ -85,7 +85,7 @@ def plan(paths, ui_diff='', limit=4):
         for pattern, area_tests in UI_AREAS:
             if re.search(pattern, path):
                 tests += [t for t in area_tests if t not in tests]
-    if any(p.startswith('RutasTijuanaUITests/') for p in paths):
+    if any(p.startswith('BusBusUITests/') for p in paths):
         tests = [t for t in changed_test_names(ui_diff) if t not in tests] + tests
     if result['build'] and not tests:
         tests = ['testMainNavigation']
@@ -156,7 +156,7 @@ def main():
     args = parser.parse_args()
 
     paths = changed_paths(args.base)
-    ui_diff = git('diff', '-U0', args.base, '--', 'RutasTijuanaUITests/') if any(p.startswith('RutasTijuanaUITests/') for p in paths) else ''
+    ui_diff = git('diff', '-U0', args.base, '--', 'BusBusUITests/') if any(p.startswith('BusBusUITests/') for p in paths) else ''
     steps = plan(paths, ui_diff, args.max)
     if args.test:
         steps.update(ui=args.test, skipped=[], build=True)
@@ -182,17 +182,17 @@ def main():
             print('No hay un iPhone 17 disponible en Simulator; indica --device.')
             return 1
         derived = ROOT / 'build' / 'test-changed'
-        common = ['xcodebuild', '-project', 'RutasTijuana.xcodeproj', '-scheme', 'RutasTijuana',
+        common = ['xcodebuild', '-project', 'BusBus.xcodeproj', '-scheme', 'BusBus',
                   '-destination', f'platform=iOS Simulator,id={device}', '-derivedDataPath', str(derived),
                   'CODE_SIGNING_ALLOWED=NO', 'COMPILER_INDEX_STORE_ENABLE=NO', '-quiet']
         subprocess.run(['xcrun', 'simctl', 'boot', device], cwd=ROOT, capture_output=True)
         subprocess.run(['xcrun', 'simctl', 'ui', device, 'appearance', args.appearance], cwd=ROOT, capture_output=True)
         if not run('Compilación incremental', [*common, 'CATALOG_FIXTURE=YES', 'build-for-testing']):
             return 1
-        app = derived / 'Build' / 'Products' / 'Debug-iphonesimulator' / 'RutasTijuana.app'
-        executable = app / 'RutasTijuana.debug.dylib'
+        app = derived / 'Build' / 'Products' / 'Debug-iphonesimulator' / 'BusBus.app'
+        executable = app / 'BusBus.debug.dylib'
         if not executable.exists():
-            executable = app / 'RutasTijuana'
+            executable = app / 'BusBus'
         build_id = f'{executable.stat().st_mtime_ns}:{executable.stat().st_size}'
         stamp = derived / f'instalada-{device[:8]}.txt'
         container = subprocess.run(['xcrun', 'simctl', 'get_app_container', device, 'com.estebancolautti.rutastijuana'],
@@ -210,7 +210,7 @@ def main():
         if steps['ui']:
             result = derived / f'ultima-{device[:8]}.xcresult'
             subprocess.run(['rm', '-rf', str(result)])
-            selected = [f'-only-testing:RutasTijuanaUITests/JourneyTests/{t}' for t in steps['ui']]
+            selected = [f'-only-testing:BusBusUITests/JourneyTests/{t}' for t in steps['ui']]
             testing = [c for c in common if c != '-quiet']
             ok &= run_tests('Interfaz en ' + device_name(device), [*testing, '-parallel-testing-enabled', 'NO', '-resultBundlePath', str(result),
                                                                   *selected, 'test-without-building'], args.captures)

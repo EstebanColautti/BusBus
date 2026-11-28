@@ -1,14 +1,13 @@
-# Rutas Tijuana
+# BusBus
 
-Prototipo de una app de rutas en Tijuana, desarrollado en SwiftUI.
+App para moverse en calafia y transporte público por Tijuana, hecha en SwiftUI.
 
-La app permite elegir origen y destino, seleccionar paradas cercanas y consultar un trayecto en el mapa. Incluye un catálogo configurable y un circuito de ejemplo para evaluación.
+- **Inicio** planea el viaje de origen a destino: combina caminatas, esperas y rutas con transbordos, y muestra una alternativa con otras rutas y la opción a pie.
+- **Modo viaje** guía cada etapa: avisa al llegar a la parada, al subir y antes de bajar, también con la pantalla bloqueada mediante una actividad en vivo.
+- **Rutas** reúne el catálogo de recorridos, con búsqueda, paradas cercanas y avisos del servicio.
+- **Favoritos** guarda rutas y listas propias; Casa, Trabajo y los destinos recientes quedan a un toque, también desde Siri y el widget.
 
-La selección usa un panel inferior, búsqueda de paradas y lugares, y permite continuar desde la lista sin conexión. Los escenarios de evaluación se abren desde un JSON local en Debug.
-
-**Explorar recorridos** permite abrir un catálogo JSON local, buscar por nombre o grupo y consultar trazados próximos a un punto. Las áreas se muestran como referencias. La cercanía no confirma un lugar de ascenso ni un trayecto peatonal.
-
-El catálogo incluido se conserva en SQLite para consultar sin conexión desde la primera apertura. Puede recibir actualizaciones desde una API configurada. La app busca actualizaciones cada 24 horas y ofrece una actualización manual. La importación de archivos de trabajo permanece separada en las compilaciones de desarrollo. La carga, el formato y la vista para Windows están descritos en [Desarrollo](docs/DESARROLLO.md).
+El catálogo viene incluido y se guarda en SQLite para usarlo sin conexión desde la primera apertura; la app busca actualizaciones publicadas cada 24 horas. Lo aprendido de tus viajes (esperas, velocidades y ritmo a pie) se queda en el teléfono. La carga y el formato del catálogo están en [Desarrollo](docs/DESARROLLO.md).
 
 ## Requisitos
 
@@ -18,27 +17,27 @@ El catálogo incluido se conserva en SQLite para consultar sin conexión desde l
 
 ## Ejecutar
 
-Para editar en VS Code, abrir `RutasTijuana.code-workspace`. Las tareas y los requisitos del entorno están en [Desarrollo](docs/DESARROLLO.md).
+Para editar en VS Code, abrir `BusBus.code-workspace`. Las tareas y los requisitos del entorno están en [Desarrollo](docs/DESARROLLO.md).
 
 ```sh
-git clone https://github.com/EstebanColautti/RutasTijuana.git
-cd RutasTijuana
-open RutasTijuana.xcodeproj
+git clone https://github.com/EstebanColautti/BusBus.git
+cd BusBus
+open BusBus.xcodeproj
 ```
 
-La app incluye el catálogo para consultar recorridos sin conexión. Seleccionar el esquema **RutasTijuana**, elegir un simulador de iPhone y ejecutar con `⌘R`. Para un dispositivo físico, configurar el equipo de firma en **Signing & Capabilities**.
+La app incluye el catálogo para consultar recorridos sin conexión. Seleccionar el esquema **BusBus**, elegir un simulador de iPhone y ejecutar con `⌘R`. Para un dispositivo físico, configurar el equipo de firma en **Signing & Capabilities**.
 
 ## Estructura
 
 ```text
-RutasTijuana/
-  RutasTijuanaApp.swift
+BusBus/
+  BusBusApp.swift
   TripPlannerView.swift
   CatalogView.swift
   TransitRoute.swift
   LocationService.swift
   Assets.xcassets/
-RutasTijuana.xcodeproj/
+BusBus.xcodeproj/
 docs/
   DESARROLLO.md
 tests/

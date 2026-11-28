@@ -3,7 +3,7 @@ import MapKit
 import CoreLocation
 
 @main
-struct RutasTijuanaApp: App {
+struct BusBusApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {

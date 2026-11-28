@@ -18,15 +18,15 @@ successful = load('ci_summary').successful
 
 class CISelectionTests(unittest.TestCase):
     def test_selection(self):
-        for files, web, native in [(['README.md'], False, False), (['docs/DESARROLLO.md'], False, False), (['admin/src/main.tsx'], True, False), (['preview/app.js'], True, False), (['RutasTijuana/WalkingNavigation.swift'], False, True), (['NavigationWidget/Info.plist'], False, True), (['Config/Debug.xcconfig'], False, True), (['tests/main.swift'], False, True), (['scripts/test-logic.sh'], False, True), (['RutasTijuanaUITests/JourneyTests.swift'], False, True), (['tests/test_published_catalog.py'], True, False), (['tests/backend.test.ts'], True, False), (['scripts/test_changed.py'], True, False), (['scripts/install_catalog.py'], True, True), (['Catalog/catalog.json'], True, True), (['.github/workflows/build.yml'], True, True), (['pnpm-lock.yaml'], True, False), (['unknown'], True, True), (None, True, True)]:
+        for files, web, native in [(['README.md'], False, False), (['docs/DESARROLLO.md'], False, False), (['admin/src/main.tsx'], True, False), (['preview/app.js'], True, False), (['BusBus/WalkingNavigation.swift'], False, True), (['NavigationWidget/Info.plist'], False, True), (['Config/Debug.xcconfig'], False, True), (['tests/main.swift'], False, True), (['scripts/test-logic.sh'], False, True), (['BusBusUITests/JourneyTests.swift'], False, True), (['tests/test_published_catalog.py'], True, False), (['tests/backend.test.ts'], True, False), (['scripts/test_changed.py'], True, False), (['scripts/install_catalog.py'], True, True), (['Catalog/catalog.json'], True, True), (['.github/workflows/build.yml'], True, True), (['pnpm-lock.yaml'], True, False), (['unknown'], True, True), (None, True, True)]:
             with self.subTest(files=files):
                 result = select(files)
                 self.assertEqual((result['web'], result['native']), (web, native))
 
     def test_draft_waits_for_iphone(self):
-        draft = select(['RutasTijuana/CatalogView.swift'], draft=True)
+        draft = select(['BusBus/CatalogView.swift'], draft=True)
         self.assertEqual((draft['native'], draft['ui']), (True, False))
-        self.assertTrue(select(['RutasTijuana/CatalogView.swift'], draft=False)['ui'])
+        self.assertTrue(select(['BusBus/CatalogView.swift'], draft=False)['ui'])
         self.assertFalse(select(['admin/src/main.tsx'], draft=False)['ui'])
         self.assertTrue(select([], 'push', draft=True)['ui'])
         self.assertTrue(select([], 'workflow_dispatch', 'native', draft=True)['ui'])
@@ -41,8 +41,8 @@ class CISelectionTests(unittest.TestCase):
         self.assertEqual(select([], 'workflow_dispatch', 'native')['web'], False)
         self.assertEqual(select([], 'workflow_dispatch')['web'], True)
         for path, expected in (('admin/package.json', (True, False)), ('admin/src/form.test.tsx', (True, False)),
-                               ('shared/__tests__/catalog.ts', (True, False)), ('RutasTijuanaUITests/JourneyTests.swift', (False, True)),
-                               ('RutasTijuana.xcodeproj/xcshareddata/swiftpm/Package.resolved', (False, True))):
+                               ('shared/__tests__/catalog.ts', (True, False)), ('BusBusUITests/JourneyTests.swift', (False, True)),
+                               ('BusBus.xcodeproj/xcshareddata/swiftpm/Package.resolved', (False, True))):
             with self.subTest(path=path):
                 self.assertEqual((select([path])['web'], select([path])['native']), expected)
 
@@ -83,7 +83,7 @@ class BundleTests(unittest.TestCase):
             widget = {'CFBundleIdentifier': info['CFBundleIdentifier'] + '.navigation', 'CFBundleVersion': '1', 'CFBundleShortVersionString': '1.0', 'NSExtension': {'NSExtensionPointIdentifier': 'com.apple.widgetkit-extension'}}
             (app / 'Info.plist').write_bytes(plistlib.dumps(info))
             (extension / 'Info.plist').write_bytes(plistlib.dumps(widget))
-            manifest = Path(__file__).resolve().parents[1] / 'RutasTijuana' / 'PrivacyInfo.xcprivacy'
+            manifest = Path(__file__).resolve().parents[1] / 'BusBus' / 'PrivacyInfo.xcprivacy'
             (app / manifest.name).write_bytes(manifest.read_bytes())
             from scripts.install_catalog import fixture
             fixture(app / 'Catalog.bundle')

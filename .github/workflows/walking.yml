@@ -97,10 +97,10 @@ jobs:
           xcrun simctl bootstatus "$simulator" -b
       - name: Compilar
         run: |
-          xcodebuild build-for-testing -project RutasTijuana.xcodeproj -scheme RutasTijuana -destination "platform=iOS Simulator,id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/Build" CATALOG_FIXTURE="$CATALOG_FIXTURE" CATALOG_PACKAGE_PATH="$CATALOG_PACKAGE_PATH" CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO SWIFT_ACTIVE_COMPILATION_CONDITIONS='DEBUG LIVE_MAP_CAPTURE' > "$RUNNER_TEMP/results/build.log" 2>&1
+          xcodebuild build-for-testing -project BusBus.xcodeproj -scheme BusBus -destination "platform=iOS Simulator,id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/Build" CATALOG_FIXTURE="$CATALOG_FIXTURE" CATALOG_PACKAGE_PATH="$CATALOG_PACKAGE_PATH" CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO SWIFT_ACTIVE_COMPILATION_CONDITIONS='DEBUG LIVE_MAP_CAPTURE' > "$RUNNER_TEMP/results/build.log" 2>&1
       - name: Comprobar
         run: |
-          xcodebuild test-without-building -project RutasTijuana.xcodeproj -scheme RutasTijuana -destination "platform=iOS Simulator,id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/Build" -parallel-testing-enabled NO -only-testing:RutasTijuanaUITests/JourneyTests/"$CAPTURE_TEST" -resultBundlePath "$RUNNER_TEMP/results/Walking.xcresult" CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/results/test.log" 2>&1
+          xcodebuild test-without-building -project BusBus.xcodeproj -scheme BusBus -destination "platform=iOS Simulator,id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/Build" -parallel-testing-enabled NO -only-testing:BusBusUITests/JourneyTests/"$CAPTURE_TEST" -resultBundlePath "$RUNNER_TEMP/results/Walking.xcresult" CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/results/test.log" 2>&1
       - name: Conservar resultados
         if: always()
         run: |

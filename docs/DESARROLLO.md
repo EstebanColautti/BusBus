@@ -2,14 +2,14 @@
 
 ## VS Code
 
-Abrir `RutasTijuana.code-workspace` o seleccionar **Archivo > Abrir carpeta** y elegir la raíz del proyecto. Las extensiones recomendadas son Swift y EditorConfig.
+Abrir `BusBus.code-workspace` o seleccionar **Archivo > Abrir carpeta** y elegir la raíz del proyecto. Las extensiones recomendadas son Swift y EditorConfig.
 
 `Ctrl+Shift+B` comprueba el formato del diff. En **Terminal > Ejecutar tarea** están las pruebas de lógica, el estado de Git y la compilación iOS para Mac.
 
 Las pruebas de lógica funcionan en Windows con Swift, las herramientas C++ de Visual Studio y el SDK de Windows instalados. La interfaz SwiftUI, MapKit, el simulador y la compilación de la app requieren macOS con Xcode; el compilador de Windows no incluye esos frameworks.
 
 ```sh
-code RutasTijuana.code-workspace
+code BusBus.code-workspace
 ```
 
 ## Organización
@@ -42,14 +42,14 @@ El servidor solo entrega los archivos de `preview`. El catálogo se procesa en e
 
 Las paradas y recorridos vienen del catálogo publicado. Los caminos a pie se piden a Apple Maps (de a una, por `WalkingRequestGate`); la línea recta solo sirve de estimación inicial. Apple admite 50 consultas por minuto: `WalkRequestLedger` las cuenta y, sin cupo, el planificador estima la caminata (línea recta por el rodeo ya medido) en vez de esperar hasta un minuto. Inicio muestra «Caminata aproximada» y la confirma apenas vuelve el cupo; el modo viaje pide la real al llegar a ese tramo. El mapa base, la búsqueda de lugares y los caminos necesitan conexión y envían coordenadas a Apple. En el teléfono se guardan Casa y Trabajo, los destinos recientes, favoritos y listas, lo aprendido de los viajes (esperas, velocidades y ritmo a pie) y el viaje en curso; nada de eso se envía a otro servicio.
 
-El identificador de la aplicación es `com.estebancolautti.rutastijuana`. La firma utiliza la configuración local de Xcode; el repositorio no contiene certificados ni un equipo de desarrollo asignado.
+El identificador de la aplicación es `com.estebancolautti.rutastijuana`: conserva el nombre anterior del proyecto porque cambiarlo crearía otra app y se perderían los datos guardados en los teléfonos. La firma utiliza la configuración local de Xcode; el repositorio no contiene certificados ni un equipo de desarrollo asignado.
 
 ## Compilación
 
 Desde la raíz del repositorio, en macOS con Xcode seleccionado:
 
 ```sh
-xcodebuild -project RutasTijuana.xcodeproj -scheme RutasTijuana \
+xcodebuild -project BusBus.xcodeproj -scheme BusBus \
   -configuration Release -destination 'generic/platform=iOS Simulator' \
   CODE_SIGNING_ALLOWED=NO build
 ```
