@@ -27,6 +27,20 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         resolveAuthorization()
     }
 
+    /// Vuelve a seguir la ubicación sin olvidar la última. `request` la borraba, y al regresar a Inicio eso quitaba
+    /// el origen, recalculaba el viaje y movía el mapa en cada cambio de pestaña.
+    func resume() {
+        guard point != nil else { request(continuously: true); return }
+        timeout?.cancel()
+        timeout = nil
+        isRequesting = false
+        tracking = true
+        switch manager.authorizationStatus {
+        case .authorizedWhenInUse, .authorizedAlways: manager.startUpdatingLocation()
+        default: request(continuously: true)
+        }
+    }
+
     func cancel() {
         timeout?.cancel()
         timeout = nil

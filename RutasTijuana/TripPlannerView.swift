@@ -551,16 +551,16 @@ struct TripPlannerView: View {
         }
         .tint(AppDesign.primaryInk)
         .onAppear(perform: homeAppeared)
-        // Las pestañas quedan montadas: al ir a otra se libera lo mismo que antes al desaparecer, y al volver se
-        // retoma, sin recrear el mapa.
+        // Las pestañas quedan montadas: al ir a otra Inicio se pausa y al volver retoma donde estaba, sin recrear
+        // el mapa ni recalcular el viaje.
         .onReceive(appTabs.map { $0.$selected.removeDuplicates().dropFirst().eraseToAnyPublisher() }
                    ?? Empty().eraseToAnyPublisher()) { destination in
             if destination == .home { homeAppeared() }
             else {
-                // Después del cambio: liberar redibuja Inicio entero y en el mismo cuadro trababa el dock.
+                // Después del cambio: pausar redibuja Inicio y en el mismo cuadro trababa el dock.
                 Task {
                     try? await Task.sleep(for: .milliseconds(300))
-                    if appTabs?.selected != .home { homeDisappeared() }
+                    if appTabs?.selected != .home { homePaused() }
                 }
             }
         }
@@ -628,16 +628,22 @@ struct TripPlannerView: View {
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("--ui-testing") { return }
         #endif
-        location.request(continuously: true)
+        location.resume()
         if !useCurrentOrigin && origin != nil && destination != nil && trip == nil { calculate() }
     }
 
-    private func homeDisappeared() {
+    /// Otra pestaña abierta: Inicio sigue montado, así que conserva el viaje, el origen y el mapa; solo deja de
+    /// seguir la ubicación y suelta lo pendiente del mapa.
+    private func homePaused() {
         location.cancel()
         homeMapTap?.cancel()
         cancelPlaceLookup()
         searchDelay?.cancel()
         search?.cancel()
+    }
+
+    private func homeDisappeared() {
+        homePaused()
         if !travelling { invalidate() }
     }
 
