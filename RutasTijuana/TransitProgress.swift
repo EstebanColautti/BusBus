@@ -14,6 +14,24 @@ struct TransitRideProgress {
     let speed: Double?
 }
 
+/// Detecta que bajaste junto a la parada. Antes bastaba estar detenido 20 s cerca de ella, y un semáforo o el
+/// tráfico frente a la parada pasaban el viaje a la caminata aunque siguieras a bordo. Ahora se exige caminar
+/// (3 lecturas seguidas a paso de persona) o seguir detenido 90 s; si el vehículo vuelve a avanzar, se reinicia.
+struct AlightingDetector {
+    private var nearSince: Date?
+    private var walkingFixes = 0
+
+    /// `speed` en m/s (negativa = sin dato). Devuelve true cuando la bajada queda confirmada.
+    mutating func update(nearStop: Bool, speed: Double, at now: Date) -> Bool {
+        guard nearStop else { nearSince = nil; walkingFixes = 0; return false }
+        guard speed >= 0 else { return false }
+        if speed >= 2.5 { nearSince = nil; walkingFixes = 0; return false }
+        if nearSince == nil { nearSince = now }
+        if speed >= 0.6 { walkingFixes += 1 }
+        return walkingFixes >= 3 || now.timeIntervalSince(nearSince ?? now) >= 90
+    }
+}
+
 /// Sigue un tramo a bordo sobre su trazado: avance, distancia restante, avisos de bajada y desvíos.
 struct TransitProgressEngine {
     let path: [GeoPoint]

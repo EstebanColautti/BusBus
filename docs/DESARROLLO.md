@@ -40,7 +40,7 @@ El servidor solo entrega los archivos de `preview`. El catálogo se procesa en e
 
 `TripPlannerView` reúne en Inicio el mapa, la búsqueda, el cálculo y el trayecto. `TransitRoute` calcula paradas cercanas y el recorrido de un circuito en sentido único. `LocationService` obtiene una ubicación puntual en iOS, solo después de pedirla; permite continuar manualmente si no está disponible.
 
-Las seis paradas y sus coordenadas son ficticias. Las distancias se calculan en línea recta, no como caminos peatonales. El mapa base necesita conexión. No se guardan ubicaciones ni consultas.
+Las paradas y recorridos vienen del catálogo publicado. Los caminos a pie se piden a Apple Maps (de a una, por `WalkingRequestGate`); la línea recta solo sirve de estimación inicial. El mapa base, la búsqueda de lugares y los caminos necesitan conexión y envían coordenadas a Apple. En el teléfono se guardan Casa y Trabajo, los destinos recientes, favoritos y listas, lo aprendido de los viajes (esperas, velocidades y ritmo a pie) y el viaje en curso; nada de eso se envía a otro servicio.
 
 El identificador de la aplicación es `com.estebancolautti.rutastijuana`. La firma utiliza la configuración local de Xcode; el repositorio no contiene certificados ni un equipo de desarrollo asignado.
 
@@ -126,9 +126,9 @@ Las migraciones y funciones de Supabase se conservan en el repositorio. El panel
 
 ## iPhone y conexión local
 
-Debug utiliza `http://127.0.0.1:54321/functions/v1/catalog`. Para un simulador de iPhone, los servicios deben ejecutarse en la misma Mac. La dirección local de Windows no es accesible desde un iPhone físico.
+La dirección del manifiesto se configura mediante `CATALOG_MANIFEST_URL`, vacía por omisión, en `Config/Debug.local.xcconfig` o `Config/Release.local.xcconfig`, excluidos de Git. Sin dirección la app usa solo el catálogo incluido y nunca descarga uno nuevo. Para Supabase local en Debug: `http://127.0.0.1:54321/functions/v1/catalog`; para un simulador de iPhone, los servicios deben ejecutarse en la misma Mac. La dirección local de Windows no es accesible desde un iPhone físico.
 
-La dirección se configura mediante `CATALOG_MANIFEST_URL`. Se puede sobrescribir en `Config/Debug.local.xcconfig` o `Config/Release.local.xcconfig`, excluidos de Git. Release admite únicamente HTTPS. Los entornos se cambian mediante configuración, sin modificar las pantallas.
+En un `.xcconfig`, `//` inicia un comentario: la dirección se escribe `https:/$()/servidor/functions/v1/catalog`. `scripts/check_catalog_url.sh` corre en cada compilación: avisa si la dirección falta o quedó cortada y, al archivar Release, detiene la compilación si no es HTTPS. Release admite únicamente HTTPS. Los entornos se cambian mediante configuración, sin modificar las pantallas.
 
 El proyecto no incluye datos reales ni credenciales. Para una futura instalación remota, aplicar las migraciones, configurar la autenticación por invitación y doble factor, definir el origen del panel en `ADMIN_ORIGIN` y establecer la dirección HTTPS del manifiesto. El panel genera archivos estáticos mediante `pnpm build`; no se despliega automáticamente.
 

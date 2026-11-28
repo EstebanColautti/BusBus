@@ -47,9 +47,14 @@ struct CatalogView: View {
     private let knownZones = ["5 y 10", "Centro", "Otay", "Playas", "La Gloria"]
 
     private func zones(_ feature: CatalogFeature) -> [String] {
+        let version = catalog?.version ?? ""
+        if memo.zonesVersion != version { memo.zones = [:]; memo.zonesVersion = version }
+        if let known = memo.zones[feature.id] { return known }
         let text = normalized(feature.routeDetails?.direction ?? feature.name)
-        return knownZones.filter { text.contains(normalized($0)) }
+        let found = knownZones.filter { text.contains(normalized($0)) }
             .sorted { text.range(of: normalized($0))!.lowerBound < text.range(of: normalized($1))!.lowerBound }
+        memo.zones[feature.id] = found
+        return found
     }
 
     private func zone(_ feature: CatalogFeature) -> String { zones(feature).first ?? "Otras rutas" }
@@ -66,10 +71,14 @@ struct CatalogView: View {
     /// Las rutas que pasan a menos de 800 m de ti, las más cercanas primero.
     private var nearbyRoutes: [CatalogFeature] {
         guard routesTab, grouped, query.isEmpty, groupID == nil, let point = nearby.point else { return [] }
-        return matches.compactMap { feature -> (CatalogFeature, Double)? in
+        let key = ListMemo.NearbyKey(list: listKey, point: point)
+        if memo.nearbyKey == key { return memo.nearby }
+        memo.nearbyKey = key
+        memo.nearby = matches.compactMap { feature -> (CatalogFeature, Double)? in
             guard feature.kind == .route, let meters = feature.distance(to: point), meters <= 800 else { return nil }
             return (feature, meters)
         }.sorted { $0.1 < $1.1 }.prefix(5).map(\.0)
+        return memo.nearby
     }
 
     private func routeColor(_ feature: CatalogFeature) -> Color {
@@ -105,7 +114,38 @@ struct CatalogView: View {
         self.favoritesOnly = favoritesOnly
     }
 
+    /// Resultados ya calculados. `matches` se consulta una decena de veces por redibujo (lista, mapa, selección,
+    /// conteo) y cada vez normalizaba y ordenaba todas las rutas; «Cerca de ti» medía ~60 mil tramos.
+    private final class ListMemo {
+        struct Key: Equatable {
+            let version: String?, imported: Bool, count: Int, query: String, groupID: String?
+            let filter: CatalogFilter, favorites: Data, reference: GeoPoint?
+        }
+        struct NearbyKey: Equatable { let list: Key; let point: GeoPoint }
+        var key: Key?
+        var matches: [CatalogFeature] = []
+        var nearbyKey: NearbyKey?
+        var nearby: [CatalogFeature] = []
+        var zonesVersion: String?
+        var zones: [String: [String]] = [:]
+    }
+    @State private var memo = ListMemo()
+
+    private var listKey: ListMemo.Key {
+        .init(version: catalog?.version, imported: privateCatalog != nil, count: catalog?.features.count ?? 0, query: query,
+              groupID: groupID, filter: filter, favorites: favoritesOnly ? favoriteData : Data(), reference: reference)
+    }
+
     private var matches: [CatalogFeature] {
+        let key = listKey
+        if memo.key == key { return memo.matches }
+        let result = computeMatches()
+        memo.key = key
+        memo.matches = result
+        return result
+    }
+
+    private func computeMatches() -> [CatalogFeature] {
         let all = catalog?.matching(routesTab ? "" : query, groupID: groupID, filter: filter) ?? []
         if routesTab {
             let term = normalized(query)

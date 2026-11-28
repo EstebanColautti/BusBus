@@ -84,7 +84,7 @@ final class CatalogRepository: ObservableObject {
                     if catalog == nil { message = "No se pudo abrir el catálogo incluido. Puedes volver a intentar." }
                 }
             }
-            collectImages()
+            await collectImages()
         } catch { message = "No se pudo abrir el catálogo guardado." }
         if !fixture { await update(force: false) }
     }
@@ -103,7 +103,7 @@ final class CatalogRepository: ObservableObject {
             #endif
             let sync = CatalogSynchronizer(transport: NetworkCatalogTransport(), cache: cache,
                 digest: Self.digest, allowLoopbackHTTP: localHTTP, mediaCache: images)
-            if let updated = try await sync.update(from: endpoint, force: force) { catalog = updated; message = nil; collectImages() }
+            if let updated = try await sync.update(from: endpoint, force: force) { catalog = updated; message = nil; await collectImages() }
         } catch {
             if let snapshots = try? cache.snapshots(), !snapshots.contains(where: { $0.version == catalog?.version }) {
                 catalog = await Task.detached(priority: .userInitiated) {
@@ -115,10 +115,22 @@ final class CatalogRepository: ObservableObject {
             }
         }
     }
-    private func collectImages() {
-        guard let snapshots = try? cache?.snapshots() else { return }
-        let ids = snapshots.compactMap { try? $0.validated(digest: Self.digest) }.flatMap { $0.features.flatMap { $0.media ?? [] } }
-        try? images?.collect(keeping: Set(ids))
+    /// Borra las fotos que ya no usa ninguna copia guardada. Solo lee la lista de fotos de cada copia, en segundo
+    /// plano: antes validaba y decodificaba los dos catálogos completos en el hilo principal al abrir la app.
+    private func collectImages() async {
+        guard let snapshots = try? cache?.snapshots(), let images else { return }
+        let ids = await Task.detached(priority: .utility) { () -> Set<String>? in
+            struct Media: Decodable { struct Feature: Decodable { let media: [String]? }; let features: [Feature] }
+            var ids = Set<String>()
+            for snapshot in snapshots {
+                // Si una copia no se puede leer no se borra nada: mejor conservar fotos de más que perder las suyas.
+                guard let media = try? JSONDecoder().decode(Media.self, from: snapshot.data) else { return nil }
+                ids.formUnion(media.features.flatMap { $0.media ?? [] })
+            }
+            return ids
+        }.value
+        guard let ids else { return }
+        try? images.collect(keeping: ids)
     }
     nonisolated private static func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
 }

@@ -74,12 +74,25 @@ enum RouteAccess {
     private static let cache = Cache()
 
     private static func key(_ source: [TripService]) -> String {
+        // Incluye las coordenadas: antes bastaban identificador y cantidad de vértices, y una actualización que
+        // movía puntos de una ruta sin cambiar cuántos eran seguía usando el trazado anterior (unos 60 mil puntos: < 1 ms).
         var hasher = Hasher()
         for service in source {
             hasher.combine(service.id)
-            hasher.combine(service.stops.count)
+            hasher.combine(service.circular)
+            for stop in service.stops {
+                hasher.combine(stop.id)
+                hasher.combine(stop.point.latitude.bitPattern)
+                hasher.combine(stop.point.longitude.bitPattern)
+            }
             hasher.combine(service.geometry.count)
-            hasher.combine(service.geometry.first?.count ?? 0)
+            for line in service.geometry {
+                hasher.combine(line.count)
+                for point in line {
+                    hasher.combine(point.latitude.bitPattern)
+                    hasher.combine(point.longitude.bitPattern)
+                }
+            }
         }
         return "\(source.count):\(hasher.finalize())"
     }

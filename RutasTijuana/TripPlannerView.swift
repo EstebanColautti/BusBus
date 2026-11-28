@@ -1684,10 +1684,10 @@ struct TripPlannerView: View {
         searchingAlternative = true
         alternativeTask = Task {
             defer { if !Task.isCancelled { searchingAlternative = false } }
-            let network = currentNetwork()
-            let services = network.services.filter { !routeIDs.contains($0.catalogRouteID ?? $0.id) }
-            let options = TripPlanner(network: .init(version: network.version, services: services),
-                                      provider: AppleTripWalkingProvider(), transferCache: transferCache)
+            // La misma red (ya preparada y en caché) sin las rutas del recomendado, a la misma hora de salida.
+            let options = TripPlanner(network: currentNetwork(), provider: AppleTripWalkingProvider(),
+                                      preferences: .init(departure: departureDate, excludedRouteIDs: routeIDs),
+                                      transferCache: transferCache)
             if case .found(let candidate)? = try? await options.searchContinuously(
                 from: origin, to: destination, timeout: .seconds(35)
             ), !Task.isCancelled, candidate.legs.contains(where: { if case .ride = $0 { return true }; return false }),

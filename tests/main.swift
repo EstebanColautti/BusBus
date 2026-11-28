@@ -523,6 +523,53 @@ func testTripPlanning() async throws {
     print("Pruebas de planificación correctas")
 }
 try await testTripPlanning()
+
+@MainActor
+func testExcludedRoutes() async throws {
+    let stops = (0..<3).map { TransitStop(id: "excl-\($0)", name: "Stop \($0)",
+        point: GeoPoint(latitude: 32 + Double($0) * 0.01, longitude: -117)) }
+    let services = [
+        TripService(id: "one", name: "One", direction: nil, stops: Array(stops[0...1]), circular: false),
+        TripService(id: "two", name: "Two", direction: nil, stops: Array(stops[1...2]), circular: false),
+        TripService(id: "direct", name: "Direct", direction: nil, stops: [stops[0], stops[2]], circular: false),
+    ]
+    func plan(_ excluded: Set<String>) async throws -> TripSearchResult {
+        let planner = TripPlanner(network: .init(version: "synthetic", services: services), provider: SyntheticTripWalkingProvider(),
+                                  preferences: .init(excludedRouteIDs: excluded))
+        var result = try await planner.search(from: stops[0].point, to: stops[2].point)
+        while case .paused = result { result = try await planner.search(from: stops[0].point, to: stops[2].point) }
+        return result
+    }
+    guard case .found(let alternative) = try await plan(["direct"]) else { fatalError("Sin la directa queda el transbordo") }
+    let used = alternative.legs.compactMap { leg -> String? in if case .ride(let service, _) = leg { return service.id } else { return nil } }
+    check(used == ["one", "two"], "La alternativa no usa las rutas excluidas")
+    guard case .unavailable = try await plan(["direct", "two"]) else { fatalError("Sin rutas útiles no hay viaje") }
+
+    // Turno de caminatas: de a una, en orden, y una espera cancelada no ocupa el turno.
+    let gate = WalkingRequestGate()
+    var order: [Int] = []
+    var running = 0, peak = 0
+    let tasks = (0..<3).map { index in
+        Task { @MainActor in
+            try await gate.acquire()
+            defer { gate.release() }
+            running += 1; peak = max(peak, running)
+            try await Task.sleep(nanoseconds: 20_000_000)
+            order.append(index)
+            running -= 1
+        }
+    }
+    let cancelled = Task { @MainActor in try await gate.acquire(); gate.release(); order.append(99) }
+    await Task.yield()
+    cancelled.cancel()
+    for task in tasks { try await task.value }
+    check((try? await cancelled.value) == nil, "La espera cancelada termina con error")
+    check(peak == 1 && order == [0, 1, 2], "Las caminatas se piden de a una y en orden")
+    try await gate.acquire()
+    gate.release()
+    print("Pruebas de rutas excluidas y turno de caminatas correctas")
+}
+try await testExcludedRoutes()
 try await testSnappedWalkingRoutes()
 
 
@@ -689,6 +736,43 @@ try await testTripSearchWork()
     print("Pruebas de accesos calculados correctas")
 }
 try await testCalculatedAccess()
+
+/// Caminatas que rodean (más largas que la recta) y registro de cada par pedido.
+final class RecordingDetourProvider: TripWalkingProvider, @unchecked Sendable {
+    var requests: [(from: GeoPoint, to: GeoPoint)] = []
+    func route(from: GeoPoint, to: GeoPoint) async throws -> WalkingRoute? {
+        requests.append((from, to))
+        let middle = GeoPoint(latitude: (from.latitude + to.latitude) / 2, longitude: (from.longitude + to.longitude) / 2 + 0.002)
+        return WalkingRoute(points: [from, middle, to], steps: [], duration: 600)
+    }
+}
+
+@MainActor func testNearbyWalksReuseMeasurement() async throws {
+    // Una ruta sin paradas: los puntos sugeridos salen cada 25 m alrededor del origen y del destino.
+    let a = GeoPoint(latitude: 32.50, longitude: -117.02), b = GeoPoint(latitude: 32.53, longitude: -117.02)
+    let service = TripService(id: "line", name: "Line", direction: nil, stops: [], circular: false, geometry: [[a, b]])
+    let origin = GeoPoint(latitude: 32.501, longitude: -117.024), destination = GeoPoint(latitude: 32.529, longitude: -117.024)
+    let provider = RecordingDetourProvider()
+    let planner = TripPlanner(network: .init(version: "nearby", services: [service]), provider: provider)
+    var result = try await planner.search(from: origin, to: destination)
+    for _ in 0..<40 { if case .paused = result { result = try await planner.search(from: origin, to: destination) } else { break } }
+    guard case .found = result else { fatalError("La ruta debe servir para el viaje") }
+    let repeated = provider.requests.enumerated().contains { index, request in
+        provider.requests[..<index].contains { earlier in
+            (earlier.from == request.from && earlier.to.distance(to: request.to) <= 40)
+                || (earlier.to == request.to && earlier.from.distance(to: request.from) <= 40)
+        }
+    }
+    check(!repeated, "No se pide otra caminata a un punto a pocos metros de uno ya medido")
+    // La red preparada en caché cambia si se mueven puntos aunque la ruta conserve su nombre y sus vértices.
+    let moved = TripService(id: "line", name: "Line", direction: nil, stops: [], circular: false,
+                            geometry: [[GeoPoint(latitude: 32.60, longitude: -117.10), GeoPoint(latitude: 32.63, longitude: -117.10)]])
+    let before = try RouteAccess.services([service], origin: origin, destination: destination)
+    let after = try RouteAccess.services([moved], origin: origin, destination: destination)
+    check(before[0].geometry != after[0].geometry && after[0].geometry == moved.geometry, "Una ruta movida no reutiliza el trazado anterior")
+    print("Pruebas de caminatas vecinas correctas")
+}
+try await testNearbyWalksReuseMeasurement()
 
 let packageImage = Data(base64Encoded: "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCAAYABgDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAb/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCOgL5GAAAAAAP/2Q==")!
 var imageDocument = try JSONSerialization.jsonObject(with: publishedData) as! [String: Any]
@@ -913,6 +997,28 @@ func testTripPresentation() {
     let overnight = ServiceHours.parse("4:30a.m - 2:00a.m")
     check(overnight == ServiceHours(open: 270, close: 120) && overnight!.contains(minute: 60) && !overnight!.contains(minute: 200), "Horario que cruza medianoche")
     check(ServiceHours.parse("Pendiente") == nil, "Horario sin datos")
+    check(ServiceHours.parse("Lunes a sábado 5am-10pm, domingo 7am-8pm") == nil, "Horario por días no se adivina")
+    check(ServiceHours.parse("L-V 5am-10pm") == nil, "Abreviatura de días")
+    check(ServiceHours.parse("5am-1pm y 4pm-10pm") == nil, "Varios tramos no se adivinan")
+
+    // Bajada: un alto junto a la parada no basta; caminar sí, o seguir detenido 90 s.
+    let t0 = Date(timeIntervalSince1970: 0)
+    var light = AlightingDetector()
+    check(!light.update(nearStop: true, speed: 0, at: t0) && !light.update(nearStop: true, speed: 0.1, at: t0 + 30),
+          "Detenido 30 s junto a la parada sigue a bordo")
+    check(!light.update(nearStop: true, speed: 6, at: t0 + 35) && !light.update(nearStop: true, speed: 0, at: t0 + 80),
+          "Si el vehículo arranca, la espera vuelve a contar desde cero")
+    var walked = AlightingDetector()
+    _ = walked.update(nearStop: true, speed: 0, at: t0)
+    check(!walked.update(nearStop: true, speed: 1.2, at: t0 + 5) && !walked.update(nearStop: true, speed: 1.3, at: t0 + 12),
+          "Dos lecturas caminando aún no confirman")
+    check(walked.update(nearStop: true, speed: 1.1, at: t0 + 20), "Caminando junto a la parada: bajaste")
+    var waited = AlightingDetector()
+    _ = waited.update(nearStop: true, speed: 0, at: t0)
+    check(!waited.update(nearStop: true, speed: -1, at: t0 + 100), "Sin velocidad válida no se decide")
+    check(waited.update(nearStop: true, speed: 0, at: t0 + 91), "Detenido 90 s junto a la parada: bajaste")
+    var far = AlightingDetector()
+    check(!far.update(nearStop: false, speed: 1.2, at: t0) && !far.update(nearStop: false, speed: 1.2, at: t0 + 200), "Lejos de la parada no hay bajada")
     var coded = TripService(id: "c", name: "Centro - Aeropuerto", direction: "Centro → Aeropuerto → Módulos", stops: [], circular: false)
     coded.code = "CAM"; coded.group = "Calafias Rojas"; coded.vehicle = "blanco con rojo"; coded.fare = 16
     coded.hours = ServiceHours(open: 300, close: 1320)

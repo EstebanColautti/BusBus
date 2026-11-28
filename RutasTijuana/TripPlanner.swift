@@ -107,6 +107,9 @@ struct TripPreferences: Sendable {
     var requiredRouteID: String? = nil
     /// Hora de salida para los horarios publicados (nil = ahora).
     var departure: Date? = nil
+    /// Rutas del catálogo que no se usan (la opción alternativa descarta las del viaje recomendado).
+    /// Se excluyen sobre la red ya preparada: filtrar la red antes obligaba a recalcular sus encuentros.
+    var excludedRouteIDs: Set<String> = []
 }
 
 enum TripLeg: Codable, Sendable {
@@ -170,10 +173,19 @@ struct ServiceHours: Codable, Equatable, Sendable {
     let close: Int
 
     static func parse(_ text: String) -> ServiceHours? {
+        // Horarios por día («L-V 5am-10pm, Dom 7am-8pm») o con varios tramos: no se adivina cuál aplica.
+        // Sin horario la ruta cuenta como abierta; con uno equivocado se descartaba una ruta que sí pasaba.
+        let words = text.lowercased().folding(options: .diacriticInsensitive, locale: nil)
+            .components(separatedBy: CharacterSet.letters.inverted).filter { !$0.isEmpty }
+        let days: Set<String> = ["lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "sabados", "domingo", "domingos",
+                                 "festivo", "festivos", "lun", "mar", "mie", "jue", "vie", "sab", "dom", "lv", "ls", "fin", "semana"]
+        guard !words.contains(where: days.contains),
+              text.lowercased().range(of: #"(^|[^a-z])[lmjvsd]\s*[-a]\s*[lmjvsd]([^a-z]|$)"#, options: .regularExpression) == nil
+        else { return nil }
         let lower = text.lowercased().replacingOccurrences(of: ".", with: "").replacingOccurrences(of: " ", with: "")
         guard let regex = try? NSRegularExpression(pattern: #"(\d{1,2})(?::(\d{2}))?(am|pm|hrs|h)?"#) else { return nil }
         let matches = regex.matches(in: lower, range: NSRange(lower.startIndex..., in: lower))
-        guard matches.count >= 2 else { return nil }
+        guard matches.count == 2 else { return nil }
         func minutes(_ match: NSTextCheckingResult) -> (Int, String?)? {
             func group(_ index: Int) -> String? {
                 guard let range = Range(match.range(at: index), in: lower) else { return nil }
@@ -491,6 +503,11 @@ actor TripPlanner {
     /// Caminatas ya medidas por Apple Maps en esta consulta, por cada extremo. Sirven para estimar las vecinas:
     /// si llegar a una parada cuesta 469 m, a la de al lado (a 25 m) no cuesta 74 m como dice la línea recta.
     private var measured: [PointKey: [(point: GeoPoint, meters: Double)]] = [:]
+    /// Caminatas reales de esta consulta por punto de partida y por punto de llegada: una caminata a un punto
+    /// a pocos metros de otro ya medido (los puntos sugeridos van cada 25 m) se arma con la medida y un tramo recto.
+    /// Antes cada vecino era otra consulta a Apple Maps; un viaje corto llegaba a 50 en 9 s y Apple las bloqueaba.
+    private var routesFrom: [PointKey: [(point: GeoPoint, route: WalkingRoute)]] = [:]
+    private var routesTo: [PointKey: [(point: GeoPoint, route: WalkingRoute)]] = [:]
     private var rideDistances: [RideKey: Double] = [:]
     private var generation = UUID()
     private var queryOrigin: GeoPoint?
@@ -552,6 +569,8 @@ actor TripPlanner {
             unavailableWalks = false
             neighbors.removeAll()
             measured.removeAll()
+            routesFrom.removeAll()
+            routesTo.removeAll()
             rideDistances.removeAll()
             queryOrigin = origin
             queryDestination = destination
@@ -563,8 +582,10 @@ actor TripPlanner {
         if preparedGraph == nil {
             let source = network.services
             let departure = preferences.departure ?? Date()
+            let excluded = preferences.excludedRouteIDs
             let preparation = Task.detached(priority: .userInitiated) {
                 let services = try RouteAccess.services(source, origin: origin, destination: destination)
+                    .filter { !excluded.contains($0.catalogRouteID ?? $0.id) }
                 return Self.prepareGraph(services, origin: origin, destination: destination, departure: departure)
             }
             let prepared = try await withTaskCancellationHandler(operation: { try await preparation.value }, onCancel: { preparation.cancel() })
@@ -677,9 +698,22 @@ actor TripPlanner {
             }
             return false
         }
-        func remember(_ from: GeoPoint, _ to: GeoPoint, _ meters: Double) {
-            measured[PointKey(from), default: []].append((to, meters))
-            measured[PointKey(to), default: []].append((from, meters))
+        func remember(_ from: GeoPoint, _ to: GeoPoint, _ route: WalkingRoute) {
+            measured[PointKey(from), default: []].append((to, route.length))
+            measured[PointKey(to), default: []].append((from, route.length))
+            routesFrom[PointKey(from), default: []].append((to, route))
+            routesTo[PointKey(to), default: []].append((from, route))
+        }
+        /// Caminata ya medida con el mismo extremo y el otro a ≤ 40 m: se ajusta con un tramo recto al punto pedido.
+        func nearbyMeasured(_ from: GeoPoint, _ to: GeoPoint) -> WalkingRoute? {
+            let reach = 40.0
+            let forward = (routesFrom[PointKey(from)] ?? []).filter { $0.point.distance(to: to) <= reach }
+                .min { $0.point.distance(to: to) < $1.point.distance(to: to) }
+            if let forward, let fitted = normalized(forward.route, from: from, to: to) { return fitted }
+            let backward = (routesTo[PointKey(to)] ?? []).filter { $0.point.distance(to: from) <= reach }
+                .min { $0.point.distance(to: from) < $1.point.distance(to: from) }
+            if let backward, let fitted = normalized(backward.route, from: from, to: to) { return fitted }
+            return nil
         }
         /// Línea recta, salvo que una caminata medida desde el mismo punto hacia una parada cercana (≤ 300 m)
         /// muestre que hay que rodear: entonces al menos lo medido menos la separación entre las paradas.
@@ -845,7 +879,9 @@ actor TripPlanner {
                         guard generation == token else { throw CancellationError() }
                         if let cached {
                             walking[key] = .route(cached)
-                            remember(from, to, cached.length)
+                            remember(from, to, cached)
+                        } else if let nearby = nearbyMeasured(from, to) {
+                            walking[key] = .route(nearby)
                         } else {
                             guard requests < preferences.requestsPerBatch, clock.now < deadline else { return .paused }
                             requests += 1
@@ -856,7 +892,7 @@ actor TripPlanner {
                             guard generation == token else { throw CancellationError() }
                             if let response, let fitted = normalized(response, from: from, to: to) {
                                 walking[key] = .route(fitted)
-                                remember(from, to, fitted.length)
+                                remember(from, to, fitted)
                                 await reusable?.store(fitted, for: cacheKey)
                                 try Task.checkCancellation()
                                 guard generation == token else { throw CancellationError() }

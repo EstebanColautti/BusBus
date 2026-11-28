@@ -142,10 +142,10 @@ struct WelcomeView: View {
                         .frame(maxWidth: .infinity)
                         .multilineTextAlignment(.center)
                     row("location.fill", "Tu ubicación", "Para calcular el viaje desde donde estás y guiarte a la parada.")
-                    row("lock.iphone", "«Permitir siempre» durante el viaje",
-                        "Así te avisamos antes de tu parada aunque tengas el teléfono bloqueado. Solo mientras viajas.")
+                    row("lock.iphone", "Durante el viaje",
+                        "Te avisamos antes de tu parada aunque bloquees el teléfono. Solo mientras viajas.")
                     row("bell.badge.fill", "Avisos", "«Se acerca tu parada» y «Tu parada es la siguiente».")
-                    row("hand.raised.fill", "Privado", "Tu ubicación y tus viajes se quedan en tu teléfono.")
+                    row("hand.raised.fill", "Privado", "Tus lugares, viajes y lo que la app aprende se quedan en tu teléfono. Para buscar lugares y caminos se consulta Apple Maps.")
                 }
                 .padding(.horizontal, 24)
             }

@@ -13,7 +13,7 @@ final class SQLiteCatalogCache: CatalogCache {
             guard try scalar("PRAGMA user_version") <= 1 else { throw CatalogSyncError.storage }
             try execute("CREATE TABLE IF NOT EXISTS snapshots(version TEXT PRIMARY KEY, hash TEXT NOT NULL, payload BLOB NOT NULL, sequence INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL); PRAGMA user_version=1;")
             #if os(iOS)
-            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.deletingLastPathComponent().path)
+            try CatalogFileProtection.apply(to: url.deletingLastPathComponent())
             #endif
             var directory = url.deletingLastPathComponent(); var values = URLResourceValues(); values.isExcludedFromBackup = true
             try directory.setResourceValues(values)
@@ -96,6 +96,24 @@ final class SQLiteCatalogCache: CatalogCache {
         guard sqlite3_bind_text(s,1,key,-1,transient) == SQLITE_OK,
               sqlite3_bind_text(s,2,String(date.timeIntervalSince1970),-1,transient) == SQLITE_OK,
               sqlite3_step(s) == SQLITE_DONE else { throw CatalogSyncError.storage }
+    }
+}
+#endif
+
+#if os(iOS)
+import Foundation
+
+/// Protección del catálogo y sus fotos: son datos públicos que el viaje necesita con el teléfono bloqueado.
+/// Con `.complete`, si iOS reabría la app en segundo plano durante un viaje y la pantalla seguía bloqueada,
+/// SQLite no podía abrir el catálogo. Se aplica a la carpeta (archivos nuevos) y a los ya creados.
+enum CatalogFileProtection {
+    static func apply(to directory: URL) throws {
+        let manager = FileManager.default
+        let attributes: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        try manager.setAttributes(attributes, ofItemAtPath: directory.path)
+        for item in (try? manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] {
+            try? manager.setAttributes(attributes, ofItemAtPath: item.path)
+        }
     }
 }
 #endif

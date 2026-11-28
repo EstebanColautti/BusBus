@@ -156,6 +156,40 @@ struct WalkingProgressEngine {
     func cancel()
 }
 
+/// Turno único para las caminatas de Apple Maps en toda la app: el viaje recomendado, la opción alternativa,
+/// «ir a pie» y la guía a pie piden de a una, en orden de llegada. Con solicitudes simultáneas MapKit devolvía
+/// rutas vacías o de otro par de puntos y acercaba la app a su límite de consultas.
+@MainActor final class WalkingRequestGate {
+    static let shared = WalkingRequestGate()
+    private var busy = false
+    private var waiting: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
+
+    /// Espera el turno; si la tarea se cancela mientras espera, sale de la fila sin ocupar el turno.
+    func acquire() async throws {
+        try Task.checkCancellation()
+        guard busy else { busy = true; return }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled { continuation.resume(throwing: CancellationError()) }
+                else { waiting.append((id, continuation)) }
+            }
+        } onCancel: {
+            Task { @MainActor in self.leave(id) }
+        }
+    }
+
+    /// Cede el turno al siguiente de la fila.
+    func release() {
+        if waiting.isEmpty { busy = false } else { waiting.removeFirst().continuation.resume() }
+    }
+
+    private func leave(_ id: UUID) {
+        guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
+        waiting.remove(at: index).continuation.resume(throwing: CancellationError())
+    }
+}
+
 
 enum WalkingPhase { case locating, calculating, preview, navigating, paused, arrived, ended }
 enum WalkingLocationState { case acquiring, imprecise, ready }

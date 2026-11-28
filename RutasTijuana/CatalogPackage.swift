@@ -17,7 +17,7 @@ final class FileCatalogMediaCache: CatalogMediaCache {
         var excluded = URLResourceValues(); excluded.isExcludedFromBackup = true
         var url = directory; try url.setResourceValues(excluded)
         #if os(iOS)
-        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: directory.path)
+        try CatalogFileProtection.apply(to: directory)
         #endif
     }
     func url(for id: String) -> URL? {

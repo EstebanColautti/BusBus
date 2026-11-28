@@ -5,9 +5,15 @@ import Combine
 
 @MainActor final class AppleWalkingRouteProvider: WalkingRouteProvider {
     private var request: MKDirections?
-    func cancel() { request?.cancel(); request = nil }
+    /// Cambia al cancelar: una solicitud que aún esperaba turno ya no se envía.
+    private var generation = 0
+    func cancel() { generation += 1; request?.cancel(); request = nil }
     func route(from: GeoPoint, to destination: WalkingDestination) async throws -> WalkingRoute {
         cancel()
+        let token = generation
+        try await WalkingRequestGate.shared.acquire()
+        defer { WalkingRequestGate.shared.release() }
+        guard token == generation else { throw CancellationError() }
         let query = MKDirections.Request()
         query.source = MKMapItem(placemark: MKPlacemark(coordinate: from.walkingCoordinate))
         query.destination = MKMapItem(placemark: MKPlacemark(coordinate: destination.point.walkingCoordinate))

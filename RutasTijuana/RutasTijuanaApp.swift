@@ -161,6 +161,18 @@ private extension View {
     func tabEntrance(_ trigger: Int) -> some View { modifier(TabEntrance(trigger: trigger)) }
 }
 
+private extension UIResponder {
+    private static weak var captured: UIResponder?
+    /// El que tiene el foco del teclado, sin recorrer las vistas: antes cada toque recorría toda la jerarquía
+    /// de la ventana (el mapa incluido). Una acción enviada sin destino la recibe el primero en responder.
+    static var current: UIResponder? {
+        captured = nil
+        UIApplication.shared.sendAction(#selector(captureCurrent), to: nil, from: nil, for: nil)
+        return captured
+    }
+    @objc private func captureCurrent() { UIResponder.captured = self }
+}
+
 /// Tocar fuera de un campo de texto cierra el teclado en toda la app.
 /// El reconocedor va en la ventana, no cancela otros toques (un botón sigue funcionando) e ignora los campos de texto.
 private struct KeyboardDismissal: UIViewRepresentable {
@@ -183,7 +195,7 @@ private struct KeyboardDismissal: UIViewRepresentable {
         @objc private func dismiss() { window?.endEditing(true) }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard let window, let editor = firstResponder(in: window) else { return false }
+            guard let window, let editor = UIResponder.current as? UIView, editor.window === window else { return false }
             // En un diálogo (p. ej. «Nueva lista») el teclado es parte del diálogo: sus botones deciden.
             var presented = window.rootViewController?.presentedViewController
             while let current = presented {
@@ -198,12 +210,6 @@ private struct KeyboardDismissal: UIViewRepresentable {
             // La fila del campo (borrar, iconos de la barra de búsqueda) no cierra el teclado, como en las apps de Apple.
             let row = editor.convert(editor.bounds, to: window).insetBy(dx: -window.bounds.width, dy: -14)
             return !row.contains(touch.location(in: window))
-        }
-
-        private func firstResponder(in view: UIView) -> UIView? {
-            if view.isFirstResponder { return view }
-            for child in view.subviews { if let found = firstResponder(in: child) { return found } }
-            return nil
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,

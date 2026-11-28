@@ -41,13 +41,14 @@ import Accessibility
     private var walkStarted: Date?
     /// Lecturas seguidas a velocidad de vehículo sobre el trazado (detección de subida).
     private var movingCount = 0
-    /// Desde cuándo está detenido cerca de la bajada (detección de bajada).
-    private var stoppedSince: Date?
+    /// Detección de bajada junto a la parada.
+    private var alighting = AlightingDetector()
     private let session = UUID().uuidString
     private var active = true
     private var requestedNotifications = false
     private var resumeAboard = false
-    /// Para pedir «Permitir siempre» al empezar el viaje (la actividad en vivo se actualiza con la pantalla bloqueada).
+    /// Para pedir la ubicación al empezar el viaje si aún no se decidió. Con «Al usar la app» basta: la sesión de
+    /// actividad en segundo plano (`CLBackgroundActivitySession`) sigue el viaje con la pantalla bloqueada.
     private let authorization = CLLocationManager()
 
     init(trip: PlannedTrip, destinationName: String = "", resume: TripSnapshot? = nil) {
@@ -119,7 +120,7 @@ import Accessibility
         walkEngine = nil
         missedStop = false
         movingCount = 0
-        stoppedSince = nil
+        alighting = AlightingDetector()
         waitStarted = nil
         boardedAt = nil
         walkStarted = nil
@@ -167,7 +168,7 @@ import Accessibility
         paused = false
         started = Date()
         movement = Date()
-        stoppedSince = nil
+        alighting = AlightingDetector()
         if !resuming && !detected {
             previous = nil
             engine = nil
@@ -232,7 +233,6 @@ import Accessibility
         requestedNotifications = true
         switch authorization.authorizationStatus {
         case .notDetermined: authorization.requestWhenInUseAuthorization()
-        case .authorizedWhenInUse: authorization.requestAlwaysAuthorization()
         default: break
         }
         Task { [weak self] in
@@ -250,8 +250,7 @@ import Accessibility
         let notifications = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
         let location = CLLocationManager()
         let missing = [
-            location.authorizationStatus == .denied || location.authorizationStatus == .restricted ? "la ubicación"
-                : location.authorizationStatus == .authorizedWhenInUse ? "la ubicación «Siempre»" : nil,
+            location.authorizationStatus == .denied || location.authorizationStatus == .restricted ? "la ubicación" : nil,
             location.accuracyAuthorization == .reducedAccuracy ? "la ubicación precisa" : nil,
             notifications == .denied ? "las notificaciones" : nil,
             NavigationActivityController.enabled ? nil : "las actividades en vivo",
@@ -460,15 +459,13 @@ import Accessibility
         if progress.notifyNext {
             notify("-next", title: "Tu parada es la siguiente", body: stop.suggested ? "Pide la bajada en el punto sugerido." : "Pide la bajada en " + stop.name + ".")
         }
-        // Bajada detectada: detenido junto a la parada 20 s seguidos.
-        if progress.remaining <= 80 && fix.point.distance(to: stop.point) <= 80 && fix.speed >= 0 && fix.speed < 1.5 {
-            if stoppedSince == nil { stoppedSince = Date() }
-            if Date().timeIntervalSince(stoppedSince!) >= 20 {
-                let stage = index
-                advance(from: stage)
-                message = "Bajaste en " + stopLabel(stop) + "."
-            }
-        } else { stoppedSince = nil }
+        // Bajada detectada: junto a la parada y caminando (o detenido mucho rato), no solo detenido un momento.
+        let nearStop = progress.remaining <= 80 && fix.point.distance(to: stop.point) <= 80
+        if alighting.update(nearStop: nearStop, speed: fix.speed, at: Date()) {
+            let stage = index
+            advance(from: stage)
+            message = "Bajaste en " + stopLabel(stop) + "."
+        }
     }
 }
 
