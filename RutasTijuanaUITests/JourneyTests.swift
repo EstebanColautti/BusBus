@@ -409,8 +409,10 @@ final class JourneyTests: XCTestCase {
                        element.frame.minY >= home.frame.maxY,
                        !["Rutas", "Inicio", "Mapa"].contains(element.label) { return true }
                     let tabBar = self.app.otherElements["app-dock"]
-                    let bottom = tabBar.isHittable ? tabBar.frame.minY : self.app.frame.maxY
-                    if element.frame.midY >= bottom || element.frame.maxY <= self.app.frame.minY ||
+                    // `isHittable` del dock de vidrio varía entre corridas; basta con su posición.
+                    let bottom = tabBar.exists && tabBar.frame.height > 0 ? tabBar.frame.minY : self.app.frame.maxY
+                    // Un elemento asomado bajo el dock se muestrea contra el dock oscuro, no contra su propio fondo.
+                    if element.frame.maxY > bottom + 1 || element.frame.maxY <= self.app.frame.minY ||
                         element.frame.minX >= self.app.frame.maxX || element.frame.maxX <= self.app.frame.minX { return true }
                 }
                 // Blanco sobre la cabecera negra (17:1); la muestra incluye la barra de estado.
