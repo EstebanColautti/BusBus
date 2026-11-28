@@ -118,9 +118,9 @@ private struct MainTabs: View {
     }
 }
 
-/// Pestañas montadas a la vez, cada una en su controlador. La oculta queda con `isHidden`: UIKit la saca de
-/// VoiceOver y de los toques (con `opacity` en SwiftUI sus mapas, campos y tarjetas seguían expuestos), pero sigue
-/// en la ventana, así que su mapa no se vuelve a cargar al regresar.
+/// Pestañas montadas a la vez, cada una en su controlador. Las que no se ven quedan detrás de la visible, sin
+/// toques y fuera de VoiceOver (con `opacity` en SwiftUI sus mapas, campos y tarjetas seguían expuestos). No se
+/// ocultan con `isHidden`: MapKit soltaba lo dibujado y al volver Inicio parpadeaba en gris y recargaba el mapa.
 private struct PersistentTabs: UIViewControllerRepresentable {
     let selected: AppDestination
     let visited: Set<AppDestination>
@@ -152,13 +152,21 @@ private struct PersistentTabs: UIViewControllerRepresentable {
                 addChild(host)
                 host.view.frame = view.bounds
                 host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                view.addSubview(host.view)
+                // Opaca: tapa por completo a las de detrás.
+                host.view.backgroundColor = .systemBackground
+                // Una pestaña preparada de antemano entra debajo de la que se está viendo.
+                view.insertSubview(host.view, at: 0)
                 host.didMove(toParent: self)
                 hosts[destination] = host
             }
-            guard host.view.isHidden == visible else { return }
-            host.view.isHidden = !visible
-            if visible { view.bringSubviewToFront(host.view) }
+            guard host.view.isUserInteractionEnabled != visible || (visible && view.subviews.last !== host.view)
+            else { return }
+            host.view.isUserInteractionEnabled = visible
+            host.view.accessibilityElementsHidden = !visible
+            if visible {
+                view.bringSubviewToFront(host.view)
+                UIAccessibility.post(notification: .screenChanged, argument: nil)
+            }
         }
     }
 }
