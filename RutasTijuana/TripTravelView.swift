@@ -546,8 +546,7 @@ struct TripTravelView: View {
     private func resolveStopNames() async {
         guard case .ride(_, let stops)? = model.leg else { return }
         for stop in [stops.first, stops.last].compactMap({ $0 }) where stop.suggested && stopNames[stop.id] == nil {
-            let place = try? await CLGeocoder().reverseGeocodeLocation(
-                CLLocation(latitude: stop.point.latitude, longitude: stop.point.longitude)).first
+            let place = await CLGeocoder().placeNames(at: CLLocation(latitude: stop.point.latitude, longitude: stop.point.longitude))
             if let street = place?.thoroughfare ?? place?.subLocality { stopNames[stop.id] = street }
         }
     }

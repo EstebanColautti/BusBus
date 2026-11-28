@@ -1352,9 +1352,13 @@ struct TripPlannerView: View {
         chooseHomePoint(point, name: knownName.flatMap { $0.isEmpty ? nil : $0 } ?? "Buscando dirección…")
         guard knownName == nil || knownName == "" else { return }
         placeLookup = Task {
-            let place = try? await geocoder.reverseGeocodeLocation(
-                CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-            ).first
+            // Con callback: en Swift 6 con el SDK de iOS 18 no se puede pasar `geocoder` (del actor principal)
+            // a la variante async; del callback solo salen los nombres.
+            let place = await withCheckedContinuation { (continuation: CheckedContinuation<PlaceNames?, Never>) in
+                geocoder.reverseGeocodeLocation(CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)) { @Sendable places, _ in
+                    continuation.resume(returning: places?.first.map(PlaceNames.init))
+                }
+            }
             guard !Task.isCancelled else { return }
             let street = [place?.thoroughfare, place?.subThoroughfare].compactMap { $0 }.joined(separator: " ")
             let name = street.isEmpty ? (place?.subLocality ?? place?.locality ?? "Ubicación sin dirección") : street
@@ -1371,9 +1375,8 @@ struct TripPlannerView: View {
         Task {
             let lookup = CLGeocoder()
             for (point, isOrigin) in [(origin, true), (destination, false)] {
-                guard let place = try? await lookup.reverseGeocodeLocation(
-                    CLLocation(latitude: point.latitude, longitude: point.longitude)
-                ).first else { continue }
+                guard let place = await lookup.placeNames(at: CLLocation(latitude: point.latitude, longitude: point.longitude))
+                else { continue }
                 let street = [place.thoroughfare, place.subThoroughfare].compactMap { $0 }.joined(separator: " ")
                 guard let name = street.isEmpty ? (place.subLocality ?? place.locality) : street else { continue }
                 if isOrigin, self.origin == point, originName == "Punto de origen" { originName = name }
@@ -1624,4 +1627,22 @@ struct TripPlannerView: View {
         }
     }
 
+}
+
+extension CLGeocoder {
+    /// Para un geocodificador local (no guardado en una vista): del callback solo salen los nombres.
+    func placeNames(at location: CLLocation) async -> PlaceNames? {
+        await withCheckedContinuation { continuation in
+            reverseGeocodeLocation(location) { @Sendable places, _ in continuation.resume(returning: places?.first.map(PlaceNames.init)) }
+        }
+    }
+}
+
+/// Lo que se usa de un `CLPlacemark`, que no es `Sendable` en el SDK de iOS 18.
+struct PlaceNames: Sendable {
+    let thoroughfare, subThoroughfare, subLocality, locality: String?
+    init(_ place: CLPlacemark) {
+        thoroughfare = place.thoroughfare; subThoroughfare = place.subThoroughfare
+        subLocality = place.subLocality; locality = place.locality
+    }
 }

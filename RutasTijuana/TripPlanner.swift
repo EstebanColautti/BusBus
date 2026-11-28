@@ -1003,7 +1003,7 @@ actor TripPlanner {
                 guard let rideDistance = rideDistances[distanceKey], rideDistance.isFinite else { continue }
                 let boarded = current.service != index
                 // Tope de abordajes: mantiene finito el espacio de búsqueda (sin él, una ruta inexistente nunca termina).
-                if boarded && current.boardings > preferences.transfers + 2 { continue }
+                if boarded, current.boardings > preferences.transfers + 2 { continue }
                 // Sin conjunto de visitadas: volver a una parada en el mismo estado siempre cuesta más y lo poda `best`.
                 var next = current
                 next.stop = nextIndex
