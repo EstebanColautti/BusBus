@@ -16,6 +16,8 @@ import Foundation
     @Published private(set) var paused = false
     @Published private(set) var canRetry = false
     @Published private(set) var canSearchAll = false
+    /// Caminatas del recomendado que se estimaron sin cupo en Apple Maps y se están confirmando.
+    @Published private(set) var confirmingWalks = false
 
     private let makeProvider: () -> any TripWalkingProvider
     /// La opción a pie usa Apple Maps directamente; las pruebas de interfaz la omiten.
@@ -27,11 +29,15 @@ import Foundation
     private var task: Task<Void, Never>?
     private var alternativeTask: Task<Void, Never>?
     private var walkTask: Task<Void, Never>?
+    private var confirmTask: Task<Void, Never>?
+    private let ledger: WalkRequestLedger
     /// Consulta vigente: lo que llega de una anterior se descarta.
     private var query: (origin: GeoPoint, destination: GeoPoint)?
 
-    init(walkOnlyEnabled: Bool = true, makeProvider: @escaping () -> any TripWalkingProvider) {
+    init(walkOnlyEnabled: Bool = true, ledger: WalkRequestLedger = .shared,
+         makeProvider: @escaping () -> any TripWalkingProvider) {
         self.walkOnlyEnabled = walkOnlyEnabled
+        self.ledger = ledger
         self.makeProvider = makeProvider
     }
 
@@ -69,7 +75,7 @@ import Foundation
             if plannedVersion != network.version { trip = nil }
             planner = TripPlanner(network: network, provider: makeProvider(),
                                   preferences: .init(requiredRouteID: requiredRouteID, departure: departure),
-                                  transferCache: transferCache)
+                                  transferCache: transferCache, ledger: ledger)
             plannedVersion = network.version
         }
         guard let activePlanner = planner else { return }
@@ -87,6 +93,7 @@ import Foundation
                     trip = result
                     paused = false
                     onFound(result)
+                    confirmWalks(result, origin: origin, destination: destination)
                     findAlternative(to: result, network: network, origin: origin, destination: destination,
                                     departure: departure, animate: animate)
                     findWalking(catalogVersion: network.version, origin: origin, destination: destination)
@@ -115,6 +122,8 @@ import Foundation
         task?.cancel()
         alternativeTask?.cancel()
         walkTask?.cancel()
+        confirmTask?.cancel()
+        confirmingWalks = false
         query = nil
         recommended = nil
         alternative = nil
@@ -137,6 +146,9 @@ import Foundation
     func stopAlternatives() {
         alternativeTask?.cancel()
         walkTask?.cancel()
+        // El modo viaje pide la caminata real de cada tramo estimado al llegar a él.
+        confirmTask?.cancel()
+        confirmingWalks = false
     }
 
     /// Nombre corto de las rutas del viaje («CUIT», «R1 + CAM»).
@@ -168,12 +180,53 @@ import Foundation
         // La misma red (ya preparada y en caché) sin las rutas del recomendado, a la misma hora de salida.
         let options = TripPlanner(network: network, provider: makeProvider(),
                                   preferences: .init(departure: departure, excludedRouteIDs: routeIDs),
-                                  transferCache: transferCache)
+                                  transferCache: transferCache, ledger: ledger)
         alternativeTask = Task {
             defer { if !Task.isCancelled { searchingAlternative = false } }
             if case .found(let candidate)? = try? await options.searchContinuously(from: origin, to: destination, timeout: .seconds(35)),
                !Task.isCancelled, Self.isDistinctAlternative(candidate, to: result) {
                 animate { self.alternative = candidate }
+            }
+        }
+    }
+
+    /// Sin cupo en Apple Maps el planificador estima algunas caminatas para no detenerse hasta un minuto. Aquí se
+    /// confirman de a una apenas vuelve a haber cupo; si una resulta imposible, se pide volver a calcular.
+    private func confirmWalks(_ found: PlannedTrip, origin: GeoPoint, destination: GeoPoint) {
+        confirmTask?.cancel()
+        confirmingWalks = found.hasEstimatedWalks
+        guard confirmingWalks else { return }
+        let provider = makeProvider()
+        confirmTask = Task {
+            var current = found
+            var attempts = 0
+            defer { if !Task.isCancelled { confirmingWalks = false } }
+            while let index = current.legs.firstIndex(where: { if case .walk(_, _, let route) = $0 { return route.estimated } else { return false } }) {
+                guard case .walk(let from, let to, _) = current.legs[index] else { return }
+                let wait = ledger.nextAvailable().timeIntervalSinceNow
+                if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+                guard !Task.isCancelled, query?.origin == origin, query?.destination == destination else { return }
+                let measured: WalkingRoute?
+                do { measured = try await provider.route(from: from, to: to) }
+                catch TripPlanningError.throttled { continue }
+                catch {
+                    // Sin conexión u otro fallo: se reintenta un par de veces; si no, queda la estimación y el modo
+                    // viaje la pide al llegar a ese tramo.
+                    attempts += 1
+                    if attempts >= 3 || Task.isCancelled { return }
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                    continue
+                }
+                guard !Task.isCancelled, query?.origin == origin, query?.destination == destination else { return }
+                guard let measured, let fitted = measured.fitted(from: from, to: to) else {
+                    canRetry = true
+                    message = "Una caminata de este viaje no tiene paso a pie. Vuelve a calcular."
+                    return
+                }
+                attempts = 0
+                current = current.replacingWalk(at: index, with: fitted)
+                if !showingAlternative { trip = current }
+                if recommended != nil { recommended = current }
             }
         }
     }

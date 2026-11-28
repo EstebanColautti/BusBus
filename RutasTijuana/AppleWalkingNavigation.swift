@@ -21,7 +21,16 @@ import Combine
         query.requestsAlternateRoutes = false
         let directions = MKDirections(request: query)
         request = directions
-        let result = try await directions.calculate()
+        WalkRequestLedger.shared.record()
+        let result: MKDirections.Response
+        do { result = try await directions.calculate() }
+        catch let error as MKError where error.code == .loadingThrottled {
+            // Apple dice cuánto falta para reiniciar su ventana; sin ese dato, se espera el minuto completo.
+            let details = error.userInfo["MKErrorGEOErrorUserInfo"] as? [String: Any]
+            let reset = (details?["timeUntilReset"] as? NSNumber)?.doubleValue ?? 60
+            WalkRequestLedger.shared.exhaust(for: min(60, max(5, reset)))
+            throw error
+        }
         guard let route = result.routes.first, route.polyline.pointCount >= 2 else { throw URLError(.resourceUnavailable) }
         let points = route.polyline.walkingPoints
         var distance = 0.0

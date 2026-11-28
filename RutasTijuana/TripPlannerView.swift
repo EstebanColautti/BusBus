@@ -130,6 +130,10 @@ struct TripActionButton: View {
             } catch let error as MKError where error.code == .directionsNotFound {
                 failures = 0
                 return nil
+            } catch let error as MKError where error.code == .loadingThrottled {
+                // El planificador estima esa caminata y la confirma cuando Apple vuelva a responder.
+                if Task.isCancelled || generation != token { throw CancellationError() }
+                throw TripPlanningError.throttled
             } catch {
                 if Task.isCancelled || generation != token { throw CancellationError() }
                 nextRequest = Date().addingTimeInterval(WalkingPolicy.retryDelays[min(failures, 2)])
@@ -834,6 +838,15 @@ struct TripPlannerView: View {
                 if let trip {
                     homeItineraryCard(trip)
                         .transition(homeTransition)
+                    if trip.hasEstimatedWalks {
+                        // Apple Maps limita las consultas por minuto: algunas caminatas se estimaron y se confirman solas.
+                        Label(tripSearch.confirmingWalks ? "Caminata aproximada · confirmando con Apple Maps"
+                                                         : "Caminata aproximada · se confirma al empezar ese tramo",
+                              systemImage: "figure.walk.motion")
+                            .font(AppDesign.note)
+                            .foregroundStyle(AppDesign.secondaryInk)
+                            .accessibilityIdentifier("trip-estimated-walks")
+                    }
                     departureRow
                     itineraryOptions(current: trip)
                     VStack(alignment: .leading, spacing: 8) {

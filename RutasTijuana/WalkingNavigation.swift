@@ -22,12 +22,91 @@ struct WalkingRoute: Codable, Sendable {
     let duration: TimeInterval
     /// Se mide una sola vez: el planificador y las vistas la consultan muchas veces.
     let length: Double
+    /// Caminata aproximada (línea recta con el rodeo típico medido), sin consultar a Apple Maps: el límite de
+    /// consultas por minuto se había agotado. Se confirma después, antes de guiarte por ella.
+    let estimated: Bool
 
     init(points: [GeoPoint], steps: [WalkingStep], duration: TimeInterval) {
         self.points = points
         self.steps = steps
         self.duration = duration
         length = zip(points, points.dropFirst()).reduce(0) { $0 + $1.0.distance(to: $1.1) }
+        estimated = false
+    }
+
+    /// Caminata aproximada de `meters` entre dos puntos, al ritmo típico a pie.
+    static func estimate(from: GeoPoint, to: GeoPoint, meters: Double) -> WalkingRoute {
+        WalkingRoute(points: [from, to], meters: meters)
+    }
+
+    private init(points: [GeoPoint], meters: Double) {
+        self.points = points
+        steps = []
+        length = meters
+        duration = meters / 1.3
+        estimated = true
+    }
+
+    private enum CodingKeys: String, CodingKey { case points, steps, duration, length, estimated }
+
+    /// Los viajes guardados antes de existir `estimated` se siguen pudiendo retomar.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        points = try values.decode([GeoPoint].self, forKey: .points)
+        steps = try values.decode([WalkingStep].self, forKey: .steps)
+        duration = try values.decode(TimeInterval.self, forKey: .duration)
+        length = try values.decodeIfPresent(Double.self, forKey: .length)
+            ?? zip(points, points.dropFirst()).reduce(0) { $0 + $1.0.distance(to: $1.1) }
+        estimated = try values.decodeIfPresent(Bool.self, forKey: .estimated) ?? false
+    }
+}
+
+/// Consultas reales de caminatas a Apple Maps en el último minuto, en toda la app. Apple corta en 50 por minuto
+/// y luego hace esperar hasta que se reinicia la ventana: un viaje largo que pedía 70 quedaba detenido 2 min.
+/// El planificador consulta el cupo antes de pedir; sin cupo, estima la caminata y la confirma después.
+final class WalkRequestLedger: @unchecked Sendable {
+    static let shared = WalkRequestLedger(limit: 45)
+    private let lock = NSLock()
+    private let limit: Int
+    private let window: TimeInterval
+    private var stamps: [Date] = []
+    private var blockedUntil = Date.distantPast
+
+    init(limit: Int, window: TimeInterval = 60) {
+        self.limit = limit
+        self.window = window
+    }
+
+    private func prune(_ now: Date) { stamps.removeAll { now.timeIntervalSince($0) >= window } }
+
+    /// Una consulta real enviada.
+    func record(at now: Date = Date()) {
+        lock.lock(); defer { lock.unlock() }
+        prune(now)
+        stamps.append(now)
+    }
+
+    /// Apple avisó que está limitando: no se pide nada más hasta que pase la ventana.
+    func exhaust(for seconds: TimeInterval = 60, at now: Date = Date()) {
+        lock.lock(); defer { lock.unlock() }
+        blockedUntil = max(blockedUntil, now.addingTimeInterval(seconds))
+    }
+
+    /// Si queda cupo para `count` consultas más (dejando `reserve` libres para otros usos).
+    func available(_ count: Int = 1, reserve: Int = 0, at now: Date = Date()) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        prune(now)
+        return now >= blockedUntil && stamps.count + count + reserve <= limit
+    }
+
+    /// Cuándo vuelve a haber cupo para `count` consultas.
+    func nextAvailable(_ count: Int = 1, at now: Date = Date()) -> Date {
+        lock.lock(); defer { lock.unlock() }
+        prune(now)
+        var date = max(now, blockedUntil)
+        let excess = stamps.count + count - limit
+        if excess > 0 { date = max(date, stamps.sorted()[excess - 1].addingTimeInterval(window)) }
+        return date
     }
 }
 

@@ -600,6 +600,97 @@ func testTripSearchSession() async throws {
     print("Pruebas de la búsqueda de Inicio correctas")
 }
 try await testTripSearchSession()
+
+/// Rodea un 30 %: un punto intermedio desplazado. Puede simular el límite de Apple Maps.
+@MainActor final class DetourCountingProvider: TripWalkingProvider {
+    var calls = 0
+    var throttles = false
+    func route(from: GeoPoint, to: GeoPoint) async throws -> WalkingRoute? {
+        calls += 1
+        if throttles { throw TripPlanningError.throttled }
+        let middle = GeoPoint(latitude: (from.latitude + to.latitude) / 2,
+                              longitude: (from.longitude + to.longitude) / 2 + from.distance(to: to) * 0.42 / 94000)
+        return WalkingRoute(points: [from, middle, to], steps: [], duration: 0)
+    }
+}
+
+@MainActor func testThrottledWalks() async throws {
+    // Cupo: 3 por minuto; sin cupo hasta que sale la más antigua de la ventana o pasa el bloqueo de Apple.
+    let base = Date(timeIntervalSince1970: 10_000)
+    let ledger = WalkRequestLedger(limit: 3)
+    for second in 0..<3 { ledger.record(at: base.addingTimeInterval(Double(second))) }
+    check(!ledger.available(at: base.addingTimeInterval(5)), "Sin cupo tras el límite")
+    check(ledger.nextAvailable(at: base.addingTimeInterval(5)) == base.addingTimeInterval(60), "El cupo vuelve al salir la primera")
+    check(ledger.available(at: base.addingTimeInterval(60)) && !ledger.available(2, at: base.addingTimeInterval(60)),
+          "Vuelve de a una consulta")
+    check(!WalkRequestLedger(limit: 5).available(reserve: 5), "La reserva queda libre para otros usos")
+    let blocked = WalkRequestLedger(limit: 45)
+    blocked.exhaust(for: 30, at: base)
+    check(!blocked.available(at: base.addingTimeInterval(29)) && blocked.available(at: base.addingTimeInterval(30)),
+          "Apple limitó: se espera lo que indicó")
+
+    // Viajes guardados antes del campo `estimated` se siguen leyendo; el campo se conserva al guardar.
+    let old = #"{"points":[{"latitude":32,"longitude":-117},{"latitude":32.001,"longitude":-117}],"steps":[],"duration":60}"#
+    let decoded = try JSONDecoder().decode(WalkingRoute.self, from: Data(old.utf8))
+    check(!decoded.estimated && decoded.length > 100, "Caminata guardada sin «estimated»")
+    let estimate = WalkingRoute.estimate(from: .init(latitude: 32, longitude: -117), to: .init(latitude: 32.001, longitude: -117), meters: 150)
+    let again = try JSONDecoder().decode(WalkingRoute.self, from: JSONEncoder().encode(estimate))
+    check(again.estimated && abs(again.length - 150) < 1, "La estimación conserva su largo y su marca")
+
+    let a = TransitStop(id: "thr-a", name: "A", point: .init(latitude: 32, longitude: -117))
+    let b = TransitStop(id: "thr-b", name: "B", point: .init(latitude: 32.02, longitude: -117))
+    let network = TripNetwork(version: "throttle", services: [
+        TripService(id: "thr", name: "R9: Larga", direction: nil, stops: [a, b], circular: false, geometry: [[a.point, b.point]]),
+    ])
+    let origin = GeoPoint(latitude: 31.9982, longitude: -117), destination = GeoPoint(latitude: 32.0218, longitude: -117)
+    func walks(_ trip: PlannedTrip) -> [WalkingRoute] {
+        trip.legs.compactMap { if case .walk(_, _, let route) = $0 { return route } else { return nil } }
+    }
+
+    // Sin cupo: el viaje sale igual, sin consultar, con caminatas estimadas más largas que la línea recta.
+    let exhausted = WalkRequestLedger(limit: 45)
+    exhausted.exhaust(for: 60)
+    let provider = DetourCountingProvider()
+    let planner = TripPlanner(network: network, provider: provider, ledger: exhausted)
+    guard case .found(let estimated) = try await planner.searchContinuously(from: origin, to: destination) else {
+        check(false, "Sin cupo encuentra el viaje"); return
+    }
+    check(provider.calls == 0 && estimated.hasEstimatedWalks, "Sin cupo estima sin llamar a Apple Maps")
+    check(walks(estimated).allSatisfy { $0.estimated && $0.length > ($0.points.first!.distance(to: $0.points.last!)) * 1.3 },
+          "La estimación suma el rodeo típico")
+
+    // Apple limita en medio de la búsqueda: estima en vez de fallar o esperar.
+    let throttling = DetourCountingProvider()
+    throttling.throttles = true
+    let limited = TripPlanner(network: network, provider: throttling, ledger: WalkRequestLedger(limit: 45))
+    guard case .found(let fallback) = try await limited.searchContinuously(from: origin, to: destination) else {
+        check(false, "Con límite de Apple encuentra el viaje"); return
+    }
+    check(throttling.calls > 0 && fallback.hasEstimatedWalks, "El límite de Apple deja caminatas estimadas")
+
+    // Reemplazar una caminata ajusta los metros a pie.
+    if let index = estimated.legs.firstIndex(where: { if case .walk = $0 { return true } else { return false } }),
+       case .walk(let from, let to, let route) = estimated.legs[index] {
+        let real = WalkingRoute(points: [from, to], steps: [], duration: 100)
+        let replaced = estimated.replacingWalk(at: index, with: real)
+        check(abs(replaced.walkingMeters - (estimated.walkingMeters - route.length + real.length)) < 0.01, "Metros a pie al confirmar")
+    }
+
+    // La búsqueda de Inicio confirma las estimadas apenas vuelve el cupo.
+    let shortBlock = WalkRequestLedger(limit: 45)
+    shortBlock.exhaust(for: 1)
+    let confirming = DetourCountingProvider()
+    let session = TripSearchSession(walkOnlyEnabled: false, ledger: shortBlock) { confirming }
+    session.calculate(network: network, origin: origin, destination: destination, requiredRouteID: nil, departure: nil)
+    for _ in 0..<200 where session.working { try await Task.sleep(nanoseconds: 10_000_000) }
+    check(session.trip?.hasEstimatedWalks == true && session.confirmingWalks, "Primero muestra el viaje estimado")
+    for _ in 0..<400 where session.confirmingWalks { try await Task.sleep(nanoseconds: 10_000_000) }
+    check(session.trip.map { !$0.hasEstimatedWalks } == true && confirming.calls >= 2, "Luego lo confirma con caminatas reales")
+    check(session.trip.map { walks($0).allSatisfy { $0.points.count == 3 } } == true, "Usa los caminos medidos")
+    session.invalidate()
+    print("Pruebas de caminatas estimadas sin cupo correctas")
+}
+try await testThrottledWalks()
 try await testSnappedWalkingRoutes()
 
 

@@ -6,7 +6,8 @@ import Combine
 import Accessibility
 
 @MainActor final class TripTravelController: ObservableObject {
-    let trip: PlannedTrip
+    /// Cambia solo al confirmar con Apple Maps una caminata que se había estimado.
+    @Published private(set) var trip: PlannedTrip
     @Published private(set) var index = 0
     @Published private(set) var aboard = false
     @Published private(set) var message = ""
@@ -27,6 +28,8 @@ import Accessibility
     private let fixture: Bool
     private let activity = NavigationActivityController()
     private var timer: Task<Void, Never>?
+    /// Pide la caminata real de un tramo que se estimó por falta de cupo en Apple Maps.
+    private var walkRequest: Task<Void, Never>?
     private var path: [GeoPoint] = []
     private var engine: TransitProgressEngine?
     private var walkEngine: WalkingProgressEngine?
@@ -141,6 +144,7 @@ import Accessibility
             walkStarted = Date()
             (locations as? AppleNavigationLocationProvider)?.walkingMode()
             startTracking(limit: max(1800, route.duration * 3))
+            if route.estimated { confirmWalk(at: index) }
         case .ride(let service, let stops):
             waitStarted = Date()
             path = service.section(through: stops) ?? []
@@ -152,6 +156,35 @@ import Accessibility
             // En la parada: se escucha la ubicación para notar cuando el vehículo arranca contigo a bordo.
             (locations as? AppleNavigationLocationProvider)?.transportMode()
             startTracking(limit: 3600)
+        }
+    }
+
+    /// Mientras llega, se sigue la línea recta estimada; con la caminata real se rehace el seguimiento de la etapa.
+    private func confirmWalk(at stage: Int) {
+        walkRequest?.cancel()
+        guard case .walk(let from, let to, _)? = leg else { return }
+        let provider = AppleWalkingRouteProvider()
+        walkRequest = Task { [weak self] in
+            for attempt in 0..<4 {
+                if attempt > 0 { try? await Task.sleep(nanoseconds: 15_000_000_000) }
+                let wait = WalkRequestLedger.shared.nextAvailable().timeIntervalSinceNow
+                if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+                guard !Task.isCancelled, let self, self.active, self.index == stage else { return }
+                guard let measured = try? await provider.route(from: from, to: .init(id: "leg-\(stage)", name: "Parada", point: to)),
+                      let fitted = measured.fitted(from: from, to: to) else { continue }
+                guard !Task.isCancelled, self.active, self.index == stage, case .walk? = self.leg else { return }
+                self.trip = self.trip.replacingWalk(at: stage, with: fitted)
+                let toStop = stage + 1 < self.trip.legs.count
+                self.walkEngine = WalkingProgressEngine(route: fitted, destination: .init(id: "leg-\(stage)", name: toStop ? "Parada" : self.destinationName,
+                                                                                            point: fitted.points.last!, purpose: toStop ? .stop : .destination))
+                if let previous = self.previous, let progress = self.walkEngine?.update(previous, now: Date()) {
+                    self.walkRemaining = progress.remaining
+                } else {
+                    self.walkRemaining = fitted.length
+                }
+                self.publish(); self.save()
+                return
+            }
         }
     }
 
@@ -358,6 +391,8 @@ import Accessibility
         publish(locationCurrent: false)
     }
     private func stopTracking() {
+        walkRequest?.cancel()
+        walkRequest = nil
         locations.stop()
         timer?.cancel()
         timer = nil

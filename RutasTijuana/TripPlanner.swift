@@ -125,7 +125,11 @@ struct PlannedTrip: Codable, Sendable {
     let exceedsPreferences: Bool
 }
 
-enum TripPlanningError: Error, Sendable { case invalidInput, tryAgainLater }
+enum TripPlanningError: Error, Sendable {
+    case invalidInput, tryAgainLater
+    /// Apple Maps avisó que alcanzó el límite de consultas por minuto.
+    case throttled
+}
 
 extension TripService {
     /// Nombre corto para chips: el código publicado («CAM»), o «R1» de «R1: Del Cedro-Centro»; si no, el nombre.
@@ -280,7 +284,42 @@ extension TripLeg {
     var isWalk: Bool { if case .walk = self { return true } else { return false } }
 }
 
+extension WalkingRoute {
+    /// Ajusta una caminata de Apple Maps a los extremos pedidos: hasta 25 m de diferencia se acepta tal cual, hasta
+    /// 250 m se completa con un tramo recto y más lejos se descarta (Apple la llevó a otra calle).
+    func fitted(from: GeoPoint, to: GeoPoint) -> WalkingRoute? {
+        guard points.count >= 2, length.isFinite, duration.isFinite, duration >= 0,
+              points.allSatisfy({ $0.latitude.isFinite && $0.longitude.isFinite && abs($0.latitude) <= 90 && abs($0.longitude) <= 180 })
+        else { return nil }
+        let startGap = points.first!.distance(to: from), endGap = points.last!.distance(to: to)
+        guard startGap <= 250, endGap <= 250 else { return nil }
+        if startGap <= 25 && endGap <= 25 { return self }
+        let lead = startGap > 25 ? startGap : 0, tail = endGap > 25 ? endGap : 0
+        let joined = (lead > 0 ? [from] : []) + points + (tail > 0 ? [to] : [])
+        var adjusted = steps.map { WalkingStep(instruction: $0.instruction, endDistance: $0.endDistance + lead) }
+        if tail > 0, let last = adjusted.popLast() {
+            adjusted.append(WalkingStep(instruction: last.instruction, endDistance: last.endDistance + tail))
+        }
+        return WalkingRoute(points: joined, steps: adjusted, duration: duration + (lead + tail) / TripCost.walkingSpeed)
+    }
+}
+
 extension PlannedTrip {
+    /// El mismo viaje con la caminata `index` medida de verdad (reemplaza una estimada).
+    func replacingWalk(at index: Int, with route: WalkingRoute, walkingLimit: Double = TripPreferences().walkingMeters) -> PlannedTrip {
+        guard legs.indices.contains(index), case .walk(let from, let to, let old) = legs[index] else { return self }
+        var updated = legs
+        updated[index] = .walk(from: from, to: to, route: route)
+        return PlannedTrip(catalogVersion: catalogVersion, legs: updated, transfers: transfers,
+                           walkingMeters: max(0, walkingMeters - old.length + route.length),
+                           exceedsPreferences: exceedsPreferences || route.length > walkingLimit)
+    }
+
+    /// Alguna caminata es aproximada (sin confirmar con Apple Maps).
+    var hasEstimatedWalks: Bool {
+        legs.contains { if case .walk(_, _, let route) = $0 { return route.estimated } else { return false } }
+    }
+
     /// Duración total estimada; nil si alguna etapa no tiene trazado medible.
     var duration: TimeInterval? {
         var seconds: TimeInterval = 0
@@ -508,6 +547,11 @@ actor TripPlanner {
     /// Antes cada vecino era otra consulta a Apple Maps; un viaje corto llegaba a 50 en 9 s y Apple las bloqueaba.
     private var routesFrom: [PointKey: [(point: GeoPoint, route: WalkingRoute)]] = [:]
     private var routesTo: [PointKey: [(point: GeoPoint, route: WalkingRoute)]] = [:]
+    /// Suma de distancias en línea recta y reales de las caminatas medidas: el rodeo típico de esta consulta.
+    private var detourStraight = 0.0
+    private var detourReal = 0.0
+    /// Cupo de consultas a Apple Maps por minuto, compartido por toda la app.
+    private let ledger: WalkRequestLedger
     private var rideDistances: [RideKey: Double] = [:]
     private var generation = UUID()
     private var queryOrigin: GeoPoint?
@@ -516,11 +560,12 @@ actor TripPlanner {
     private var progress: SearchProgress?
 
     init(network: TripNetwork, provider: any TripWalkingProvider, preferences: TripPreferences = .init(),
-         transferCache: TripTransferCache? = nil) {
+         transferCache: TripTransferCache? = nil, ledger: WalkRequestLedger = .shared) {
         self.network = network
         self.provider = provider
         self.preferences = preferences
         self.transferCache = transferCache
+        self.ledger = ledger
     }
 
     func cancel() async {
@@ -571,6 +616,8 @@ actor TripPlanner {
             measured.removeAll()
             routesFrom.removeAll()
             routesTo.removeAll()
+            detourStraight = 0
+            detourReal = 0
             rideDistances.removeAll()
             queryOrigin = origin
             queryDestination = destination
@@ -608,19 +655,7 @@ actor TripPlanner {
         /// Apple ajusta los extremos a la calle más cercana; se unen a la parada o al punto exacto con un tramo recto
         /// (y su tiempo a pie). Si quedan a más de 250 m, el camino no sirve para esa conexión.
         func normalized(_ route: WalkingRoute, from: GeoPoint, to: GeoPoint) -> WalkingRoute? {
-            guard route.points.count >= 2, route.length.isFinite, route.duration.isFinite, route.duration >= 0,
-                  route.points.allSatisfy({ $0.latitude.isFinite && $0.longitude.isFinite && abs($0.latitude) <= 90 && abs($0.longitude) <= 180 })
-            else { return nil }
-            let startGap = route.points.first!.distance(to: from), endGap = route.points.last!.distance(to: to)
-            guard startGap <= 250, endGap <= 250 else { return nil }
-            if startGap <= 25 && endGap <= 25 { return route }
-            let lead = startGap > 25 ? startGap : 0, tail = endGap > 25 ? endGap : 0
-            let points = (lead > 0 ? [from] : []) + route.points + (tail > 0 ? [to] : [])
-            var steps = route.steps.map { WalkingStep(instruction: $0.instruction, endDistance: $0.endDistance + lead) }
-            if tail > 0, let last = steps.popLast() {
-                steps.append(WalkingStep(instruction: last.instruction, endDistance: last.endDistance + tail))
-            }
-            return WalkingRoute(points: points, steps: steps, duration: route.duration + (lead + tail) / TripCost.walkingSpeed)
+            route.fitted(from: from, to: to)
         }
         var requests = 0
         let previousProgress = progress
@@ -703,6 +738,14 @@ actor TripPlanner {
             measured[PointKey(to), default: []].append((from, route.length))
             routesFrom[PointKey(from), default: []].append((to, route))
             routesTo[PointKey(to), default: []].append((from, route))
+            let straight = from.distance(to: to)
+            if straight >= 50 { detourStraight += straight; detourReal += route.length }
+        }
+        /// Sin cupo en Apple Maps: línea recta por el rodeo típico ya medido en esta consulta (35 % si aún no hay
+        /// medidas), nunca menos de lo que muestran las caminatas medidas cerca.
+        func estimatedWalk(_ from: GeoPoint, _ to: GeoPoint) -> WalkingRoute {
+            let factor = detourStraight >= 300 ? min(2, max(1.2, detourReal / detourStraight)) : 1.35
+            return .estimate(from: from, to: to, meters: max(from.distance(to: to) * factor, walkEstimate(from, to) + 50))
         }
         /// Caminata ya medida con el mismo extremo y el otro a ≤ 40 m: se ajusta con un tramo recto al punto pedido.
         func nearbyMeasured(_ from: GeoPoint, _ to: GeoPoint) -> WalkingRoute? {
@@ -882,15 +925,23 @@ actor TripPlanner {
                             remember(from, to, cached)
                         } else if let nearby = nearbyMeasured(from, to) {
                             walking[key] = .route(nearby)
+                        } else if !ledger.available(reserve: 3) {
+                            // Sin cupo (quedan 3 para el viaje y la opción a pie): se estima en vez de esperar a que Apple reinicie su ventana (hasta 1 min).
+                            walking[key] = .route(estimatedWalk(from, to))
                         } else {
                             guard requests < preferences.requestsPerBatch, clock.now < deadline else { return .paused }
                             requests += 1
                             let started = clock.now
-                            let response = try await provider.route(from: from, to: to)
+                            let response: WalkingRoute?
+                            var throttled = false
+                            do { response = try await provider.route(from: from, to: to) }
+                            catch TripPlanningError.throttled { response = nil; throttled = true }
                             deadline = deadline.advanced(by: started.duration(to: clock.now))
                             try Task.checkCancellation()
                             guard generation == token else { throw CancellationError() }
-                            if let response, let fitted = normalized(response, from: from, to: to) {
+                            if throttled {
+                                walking[key] = .route(estimatedWalk(from, to))
+                            } else if let response, let fitted = normalized(response, from: from, to: to) {
                                 walking[key] = .route(fitted)
                                 remember(from, to, fitted)
                                 await reusable?.store(fitted, for: cacheKey)
