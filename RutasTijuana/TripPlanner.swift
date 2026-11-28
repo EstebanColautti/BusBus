@@ -200,7 +200,7 @@ struct ServiceHours: Codable, Equatable, Sendable {
             guard minute < 60 else { return nil }
             return (hour * 60 + minute, group(3))
         }
-        guard var (start, startMarker) = minutes(matches[0]), var (end, endMarker) = minutes(matches[1]) else { return nil }
+        guard case (var start, let startMarker)? = minutes(matches[0]), case (var end, var endMarker)? = minutes(matches[1]) else { return nil }
         func apply(_ value: inout Int, _ marker: String?) {
             if marker == "pm" && value < 12 * 60 { value += 12 * 60 }
             if marker == "am" && value >= 12 * 60 { value -= 12 * 60 }

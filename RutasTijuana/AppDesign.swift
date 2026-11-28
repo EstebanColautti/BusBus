@@ -23,14 +23,14 @@ enum AppDesign {
             : UIColor(red: 228 / 255, green: 223 / 255, blue: 1, alpha: 1)
     })
 
-    static func panelSurface(_ edge: MapPanelEdge = .shallow) -> some View {
+    @MainActor static func panelSurface(_ edge: MapPanelEdge = .shallow) -> some View {
         MapPanelShape(edge: edge)
             .fill(Color(uiColor: .systemBackground))
             .shadow(color: .black.opacity(0.16), radius: 7, x: 0, y: -2)
     }
 
     /// Panel flotante sobre el mapa, en vidrio como la hoja de Apple Maps.
-    static func glassPanel(_ edge: MapPanelEdge = .shallow) -> some View {
+    @MainActor static func glassPanel(_ edge: MapPanelEdge = .shallow) -> some View {
         // En modo oscuro un velo neutro sobre el vidrio evita que el panel tome el azul del mar.
         panelVeil.clipShape(MapPanelShape(edge: edge))
             .appGlass(in: MapPanelShape(edge: edge), glassTint: panelTint)
@@ -46,11 +46,6 @@ enum AppDesign {
     static let panelVeil = Color(uiColor: UIColor { traits in
         traits.userInterfaceStyle == .dark ? UIColor(white: 0.07, alpha: 0.62) : .clear
     })
-
-    static func raisedAction(_ shape: Capsule, fill: Color, raised: Bool) -> some View {
-        shape.fill(fill)
-            .shadow(color: .black.opacity(raised ? 0.24 : 0), radius: 3, x: 0, y: 3)
-    }
 
     static func routeCamera(_ points: [GeoPoint], padding: Double = 1.3, minimumSpan: Double = 0.0025) -> MapCameraPosition? {
         let valid = points.filter { (-90...90).contains($0.latitude) && (-180...180).contains($0.longitude) }
@@ -119,7 +114,7 @@ enum AppDesign {
                   let provider = CGDataProvider(url: url as CFURL),
                   let font = CGFont(provider),
                   let name = font.postScriptName else { continue }
-            CTFontManagerRegisterGraphicsFont(font, nil)
+            CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
             names[face] = name as String
         }
         return names
@@ -177,21 +172,6 @@ struct AppBrandTitle: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("BusBus")
         .accessibilityAddTraits(.isHeader)
-    }
-}
-
-extension ToolbarContent {
-    @ToolbarContentBuilder
-    func appHeaderControl() -> some ToolbarContent {
-        #if compiler(>=6.4)
-        if #available(iOS 26.0, *) {
-            sharedBackgroundVisibility(.hidden)
-        } else {
-            self
-        }
-        #else
-        self
-        #endif
     }
 }
 

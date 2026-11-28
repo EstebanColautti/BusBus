@@ -34,11 +34,6 @@ struct TransitRoute {
     let coverageRadius: Double
     var isCircular = true
 
-    var mapStops: [TransitStop] {
-        guard isCircular, let first = stops.first else { return stops }
-        return stops + [first]
-    }
-
     func nearbyStops(to point: GeoPoint) -> [NearbyStop] {
         let distances: [NearbyStop] = stops.map { stop in
             NearbyStop(stop: stop, distance: point.distance(to: stop.point))

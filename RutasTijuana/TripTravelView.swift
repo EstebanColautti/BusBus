@@ -90,7 +90,6 @@ import Accessibility
     }
     var leg: TripLeg? { trip.legs.indices.contains(index) ? trip.legs[index] : nil }
     var finished: Bool { index >= trip.legs.count }
-    var ridePath: [GeoPoint] { path }
     var locationIsCurrent: Bool { locationCurrent && previous?.isReliable(at: Date()) == true }
 
     func previousLeg(from expected: Int) {

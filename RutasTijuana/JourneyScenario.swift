@@ -64,14 +64,6 @@ struct JourneyScenario: Codable {
             stops: TransitRoute.demonstration.stops, places: [], circular: true)
     }
 
-    #if DEBUG
-    static var evaluation: JourneyScenario {
-        var scenario = sample
-        scenario.updatedAt = "21/10/2026"
-        scenario.fixedOriginID = scenario.stops.first?.id
-        return scenario
-    }
-    #endif
 
     static func decode(_ data: Data, allowEvaluation: Bool) throws -> JourneyScenario {
         guard allowEvaluation else { throw ScenarioError.evaluationOnly }
@@ -167,34 +159,4 @@ struct JourneyScenario: Codable {
         return query.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: locale)
             .split(whereSeparator: { $0.isWhitespace }).allSatisfy { value.contains($0) }
     }
-}
-
-struct RecentJourney: Codable, Equatable {
-    let routeID: String?
-    let originID: String
-    let destinationID: String
-}
-
-enum RouteValidation: Equatable {
-    case accepted
-    case rejected
-    case invalid
-
-    var title: String {
-        switch self {
-        case .accepted: return "Ruta aceptada"
-        case .rejected: return "Ruta rechazada"
-        case .invalid: return "Dato inválido"
-        }
-    }
-}
-
-func validarRuta(origen: String, destino: String, paradasPrincipales: Int, fechaActualizacion: String?) -> RouteValidation {
-    let origin = origen.trimmingCharacters(in: .whitespacesAndNewlines)
-    let destination = destino.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !origin.isEmpty, !destination.isEmpty, origin != destination, paradasPrincipales >= 0 else {
-        return .invalid
-    }
-    let date = fechaActualizacion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    return paradasPrincipales >= 2 && !date.isEmpty ? .accepted : .rejected
 }

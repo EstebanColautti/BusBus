@@ -128,6 +128,10 @@ struct CatalogView: View {
         var nearby: [CatalogFeature] = []
         var zonesVersion: String?
         var zones: [String: [String]] = [:]
+        /// Trazos del mapa ya convertidos, por catálogo: la pestaña Rutas dibuja unas 180 rutas y antes se filtraban
+        /// y convertían todas sus coordenadas tres veces en cada redibujo (al mover el mapa o escribir).
+        var linesVersion: String?
+        var lines: [String: [[CLLocationCoordinate2D]]] = [:]
     }
     @State private var memo = ListMemo()
 
@@ -167,6 +171,15 @@ struct CatalogView: View {
     }
 
     private var selection: CatalogFeature? { matches.first { $0.id == selectedID } }
+
+    private func mapLines(_ feature: CatalogFeature) -> [[CLLocationCoordinate2D]] {
+        let version = "\(catalog?.version ?? "")|\(privateCatalog != nil)"
+        if memo.linesVersion != version { memo.linesVersion = version; memo.lines.removeAll() }
+        if let hit = memo.lines[feature.id] { return hit }
+        let lines = (feature.kind == .route ? feature.geometry.routeDisplayLines : feature.geometry.lines).map { $0.map(\.coordinate) }
+        memo.lines[feature.id] = lines
+        return lines
+    }
 
     private var mapFeatures: [CatalogFeature] {
         if let selection { return [selection] }
@@ -750,13 +763,13 @@ struct CatalogView: View {
         MapReader { proxy in
             Map(position: $camera) {
                 ForEach(mapFeatures) { feature in
-                    let lines = feature.kind == .route ? feature.geometry.routeDisplayLines : feature.geometry.lines
+                    let lines = mapLines(feature)
                     ForEach(Array(lines.enumerated()), id: \.offset) { part in
-                        MapPolyline(coordinates: part.element.map(\.coordinate))
+                        MapPolyline(coordinates: part.element)
                             .stroke(.white, lineWidth: selectedID == feature.id ? 11 : 7)
-                        MapPolyline(coordinates: part.element.map(\.coordinate))
+                        MapPolyline(coordinates: part.element)
                             .stroke(.black, style: StrokeStyle(lineWidth: selectedID == feature.id ? 9 : 5, lineCap: .round, lineJoin: .round))
-                        MapPolyline(coordinates: part.element.map(\.coordinate))
+                        MapPolyline(coordinates: part.element)
                             .stroke(feature.kind == .route ? routeColor(feature) : color(feature.color),
                                     style: StrokeStyle(lineWidth: selectedID == feature.id ? 6 : 3, lineCap: .round, lineJoin: .round))
                     }
