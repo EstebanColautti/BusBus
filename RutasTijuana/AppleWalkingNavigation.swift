@@ -22,8 +22,18 @@ import Combine
         let directions = MKDirections(request: query)
         request = directions
         WalkRequestLedger.shared.record()
-        let result: MKDirections.Response
-        do { result = try await directions.calculate() }
+        // Con callback: `MKDirections.Response` no es `Sendable` en el SDK de iOS 18 y en Swift 6 no puede
+        // salir de `calculate()` async; del callback solo sale el `WalkingRoute` ya armado.
+        do {
+            return try await withCheckedThrowingContinuation { continuation in
+                directions.calculate { @Sendable response, error in
+                    guard let route = response?.routes.first, route.polyline.pointCount >= 2 else {
+                        continuation.resume(throwing: error ?? URLError(.resourceUnavailable)); return
+                    }
+                    continuation.resume(returning: route.walkingRoute)
+                }
+            }
+        }
         catch let error as MKError where error.code == .loadingThrottled {
             // Apple dice cuánto falta para reiniciar su ventana; sin ese dato, se espera el minuto completo.
             let details = error.userInfo["MKErrorGEOErrorUserInfo"] as? [String: Any]
@@ -31,10 +41,14 @@ import Combine
             WalkRequestLedger.shared.exhaust(for: min(60, max(5, reset)))
             throw error
         }
-        guard let route = result.routes.first, route.polyline.pointCount >= 2 else { throw URLError(.resourceUnavailable) }
-        let points = route.polyline.walkingPoints
+    }
+}
+
+extension MKRoute {
+    var walkingRoute: WalkingRoute {
+        let points = polyline.walkingPoints
         var distance = 0.0
-        let steps = route.steps.compactMap { step -> WalkingStep? in
+        let steps = self.steps.compactMap { step -> WalkingStep? in
             distance += step.distance
             guard step.distance > 0 else { return nil }
             return WalkingStep(instruction: step.instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Continúa por el camino marcado" : step.instructions, endDistance: distance)
@@ -43,7 +57,7 @@ import Combine
         let ratio = distance > 0 ? length / distance : 1
         return WalkingRoute(points: points, steps: steps.map { step in
             WalkingStep(instruction: step.instruction, endDistance: step.endDistance * ratio)
-        }, duration: route.expectedTravelTime)
+        }, duration: expectedTravelTime)
     }
 }
 

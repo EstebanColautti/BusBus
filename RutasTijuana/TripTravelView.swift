@@ -269,7 +269,7 @@ import Accessibility
         }
         Task { [weak self] in
             let center = UNUserNotificationCenter.current()
-            if await center.notificationSettings().authorizationStatus == .notDetermined {
+            if await center.authorizationStatus() == .notDetermined {
                 _ = try? await center.requestAuthorization(options: [.alert, .sound])
             }
             await self?.checkPermissions()
@@ -279,7 +279,7 @@ import Accessibility
     /// Avisa, sin bloquear el viaje, qué permiso conviene activar en Ajustes.
     func checkPermissions() async {
         guard !fixture else { return }
-        let notifications = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        let notifications = await UNUserNotificationCenter.current().authorizationStatus()
         let location = CLLocationManager()
         let missing = [
             location.authorizationStatus == .denied || location.authorizationStatus == .restricted ? "la ubicación" : nil,
@@ -912,5 +912,14 @@ struct TripTravelView: View {
         .sensoryFeedback(.success, trigger: model.index)
         .sensoryFeedback(.success, trigger: favoriteData)
         .interactiveDismissDisabled()
+    }
+}
+
+extension UNUserNotificationCenter {
+    /// `UNNotificationSettings` no es `Sendable` en el SDK de iOS 18: solo sale el estado del permiso.
+    func authorizationStatus() async -> UNAuthorizationStatus {
+        await withCheckedContinuation { continuation in
+            getNotificationSettings { @Sendable settings in continuation.resume(returning: settings.authorizationStatus) }
+        }
     }
 }

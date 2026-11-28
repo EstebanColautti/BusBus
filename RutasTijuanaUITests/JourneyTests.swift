@@ -597,6 +597,10 @@ final class JourneyTests: XCTestCase {
         XCTAssertEqual(app.buttons["trip-begin"].frame.minY, begin.minY, accuracy: 1, "«Iniciar viaje» no se mueve al llegar la alternativa")
         capture("Resultado con recorrido real")
         tap("trip-begin")
+        // En la CI un toque llegó a perderse con el panel aún asentándose: si sigue el botón, se repite una vez.
+        if !app.buttons["trip-finish"].waitForExistence(timeout: 5), app.buttons["trip-begin"].isHittable {
+            app.buttons["trip-begin"].tap()
+        }
         XCTAssertTrue(app.buttons["trip-finish"].waitForExistence(timeout: 10))
         // El buscador se oculta con una animación: se espera a que termine en vez de mirar en el mismo instante.
         let searchHidden = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.textFields["trip-place-search"])
