@@ -5,7 +5,7 @@ struct WalkingNavigationView: View {
     private let onArrival: (() -> Void)?
     @StateObject private var model: WalkingNavigationCoordinator
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openAppDestination) private var openAppDestination
+    @Environment(\.appTabs) private var appTabs
     @Environment(\.activeAppDestination) private var activeAppDestination
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -203,11 +203,11 @@ struct WalkingNavigationView: View {
                             .buttonStyle(AppActionStyle(fill: Color(uiColor: .systemGray4), ink: .primary))
                             .padding(.vertical, 6)
                     }
-                    if openAppDestination != nil {
+                    if let appTabs {
                         AppDock(selection: activeAppDestination, confirmsSelection: true) { destination in
                             model.finish()
                             dismiss()
-                            openAppDestination?(destination)
+                            appTabs.open(destination)
                         }
                     }
                 }

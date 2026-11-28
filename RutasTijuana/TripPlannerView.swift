@@ -199,7 +199,7 @@ struct TripOverlay {
 struct TripPlannerView: View {
 
     let catalog: RouteCatalog
-    @Environment(\.homeTripActive) private var homeTripActive
+    @Environment(\.appTabs) private var appTabs
     @State private var useCurrentOrigin = true
     @State private var centeredOnLocation = false
     private enum HomePanelHeight: Int {
@@ -476,7 +476,7 @@ struct TripPlannerView: View {
                             origin = location.point
                             originName = location.point == nil ? "" : "Mi ubicación"
                         }, onStageChange: { index in
-                            homeTripActive?.wrappedValue = trip.legs.indices.contains(index)
+                            appTabs?.tripActive = trip.legs.indices.contains(index)
                             if trip.legs.indices.contains(index) {
                                 selectedLegIndex = index
                                 showLeg(trip.legs[index])
@@ -558,7 +558,7 @@ struct TripPlannerView: View {
             location.request(continuously: true)
             if !useCurrentOrigin && origin != nil && destination != nil && trip == nil { calculate() }
         }
-        .onChange(of: travelling) { _, active in homeTripActive?.wrappedValue = active }
+        .onChange(of: travelling) { _, active in appTabs?.tripActive = active }
         // Al volver a la app se pide una ubicación nueva y, sin destino, el mapa vuelve a centrarse en ti.
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active, !travelling else { return }

@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 import Accessibility
 
 struct CatalogView: View {
-    @Environment(\.openAppDestination) private var openAppDestination
+    @Environment(\.appTabs) private var appTabs
     @Environment(\.tabReset) private var tabReset
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var searchFocused: Bool
@@ -470,8 +470,8 @@ struct CatalogView: View {
                         .font(AppDesign.explanation)
                         .foregroundStyle(AppDesign.secondaryInk)
                         .multilineTextAlignment(.center)
-                    if let openAppDestination {
-                        Button("Explorar rutas") { openAppDestination(.routes) }
+                    if let appTabs {
+                        Button("Explorar rutas") { appTabs.open(.routes) }
                             .buttonStyle(AppActionStyle())
                     } else {
                         NavigationLink("Explorar rutas") { CatalogView(routesTab: true) }

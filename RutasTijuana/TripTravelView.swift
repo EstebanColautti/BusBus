@@ -509,7 +509,7 @@ struct TripTravelView: View {
     private let inlineFinish: () -> Void
     private let onStageChange: ((Int) -> Void)?
     @StateObject private var model: TripTravelController
-    @Environment(\.homeTripActive) private var homeTripActive
+    @Environment(\.appTabs) private var appTabs
     @State private var confirmFinish = false
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -901,7 +901,7 @@ struct TripTravelView: View {
                 Task { await model.checkPermissions() }
             }
             .onDisappear {
-                if homeTripActive?.wrappedValue != true { model.finish() }
+                if appTabs?.tripActive != true { model.finish() }
             }
         .tint(AppDesign.primaryInk)
         .onChange(of: model.message) { _, text in

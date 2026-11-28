@@ -224,14 +224,34 @@ extension EnvironmentValues {
     }
 }
 
-private struct HomeTripActiveKey: EnvironmentKey {
-    static let defaultValue: Binding<Bool>? = nil
+/// Pestañas de la app, compartidas por referencia. Antes las pantallas recibían un cierre y un `Binding` nuevos
+/// en cada cambio de pestaña; SwiftUI no puede compararlos, así que Inicio, Rutas y Favoritos (con sus mapas) se
+/// volvían a dibujar en cada toque del dock y el cambio se sentía lento. Las pantallas no observan este objeto:
+/// solo abren otra pestaña o marcan el viaje activo.
+@MainActor final class AppTabs: ObservableObject {
+    @Published private(set) var selected: AppDestination = .home
+    @Published var tripActive = false
+    /// Toques sobre la pestaña ya activa: las pantallas vuelven a su raíz.
+    @Published private(set) var resets: [AppDestination: Int] = [:]
+
+    func open(_ destination: AppDestination) {
+        if selected == destination {
+            if destination == .home { tripActive = false }
+            resets[destination, default: 0] += 1
+        } else {
+            selected = destination
+        }
+    }
+}
+
+private struct AppTabsKey: EnvironmentKey {
+    static let defaultValue: AppTabs? = nil
 }
 
 extension EnvironmentValues {
-    var homeTripActive: Binding<Bool>? {
-        get { self[HomeTripActiveKey.self] }
-        set { self[HomeTripActiveKey.self] = newValue }
+    var appTabs: AppTabs? {
+        get { self[AppTabsKey.self] }
+        set { self[AppTabsKey.self] = newValue }
     }
 }
 
@@ -361,10 +381,22 @@ struct AppDock: View {
     }
 
     @State private var confirmationDestination: AppDestination?
+    /// Pestaña abierta al apoyar el dedo (como Instagram), para no repetirla cuando el botón la confirma al soltar.
+    @State private var touchedDown: (destination: AppDestination, at: Date)?
     @Namespace private var selectionSpace
+
+    /// Cambiar a otra pestaña no espera a que se levante el dedo; volver a tocar la activa o lo que pide
+    /// confirmación (terminar un viaje) sí, para no actuar con un roce.
+    private func opensOnTouchDown(_ destination: AppDestination) -> Bool {
+        destination != selection && !(confirmsSelection && !confirmsReselectionOnly)
+    }
 
     private func destinationButton(_ destination: AppDestination) -> some View {
         Button {
+            if let touchedDown, touchedDown.destination == destination, Date().timeIntervalSince(touchedDown.at) < 1 {
+                self.touchedDown = nil
+                return
+            }
             if confirmsSelection && (!confirmsReselectionOnly || selection == destination) {
                 confirmationDestination = destination
             }
@@ -393,9 +425,14 @@ struct AppDock: View {
                 }
             }
             .contentShape(Capsule())
-            .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0.04), value: selection)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: selection)
         }
-        .buttonStyle(AppPressStyle())
+        .buttonStyle(DockPressStyle())
+        .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in
+            guard touchedDown?.destination != destination, opensOnTouchDown(destination) else { return }
+            touchedDown = (destination, Date())
+            onSelect(destination)
+        })
         .accessibilityLabel(destination.rawValue)
         .accessibilityIdentifier("dock-" + destination.rawValue)
         .accessibilityAddTraits(selection == destination ? .isSelected : [])
@@ -437,11 +474,6 @@ private struct DockCaption: UIViewRepresentable {
     }
 }
 
-private struct AppDestinationAction: EnvironmentKey {
-    // Constante nil: no hay estado compartido que proteger.
-    nonisolated(unsafe) static let defaultValue: ((AppDestination) -> Void)? = nil
-}
-
 private struct ActiveAppDestination: EnvironmentKey {
     static let defaultValue: AppDestination? = nil
 }
@@ -450,11 +482,6 @@ extension EnvironmentValues {
     var activeAppDestination: AppDestination? {
         get { self[ActiveAppDestination.self] }
         set { self[ActiveAppDestination.self] = newValue }
-    }
-
-    var openAppDestination: ((AppDestination) -> Void)? {
-        get { self[AppDestinationAction.self] }
-        set { self[AppDestinationAction.self] = newValue }
     }
 }
 
@@ -635,6 +662,17 @@ extension View {
     /// Vibración suave al presionar; común a todos los estilos de botón de la app.
     func appTouchFeedback(_ pressed: Bool, intensity: Double = 0.5) -> some View {
         sensoryFeedback(.impact(flexibility: .soft, intensity: intensity), trigger: pressed) { _, now in now }
+    }
+}
+
+/// Dock: se hunde un poco al tocar, sin vibración propia (la da el cambio de pestaña, una sola vez).
+private struct DockPressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.92 : 1)
+            .animation(reduceMotion ? nil : .spring(response: 0.2, dampingFraction: 0.75), value: configuration.isPressed)
     }
 }
 

@@ -32,12 +32,8 @@ struct RutasTijuanaApp: App {
 }
 
 private struct MainTabs: View {
-    @State private var selected: AppDestination = .home
-    @State private var tabResets: [AppDestination: Int] = [:]
-    @State private var tripActive = false
+    @StateObject private var tabs = AppTabs()
     @State private var dockHeight: CGFloat = 66
-    /// Cuenta las entradas a cada pestaña para animar la llegada de su contenido.
-    @State private var entrances: [AppDestination: Int] = [:]
     /// Con el teclado abierto el dock queda debajo; su espacio dejaba una franja vacía sobre el teclado.
     @State private var keyboardVisible = false
     @AppStorage("welcome-seen") private var welcomeSeen = false
@@ -46,7 +42,7 @@ private struct MainTabs: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            TabView(selection: $selected) {
+            TabView(selection: Binding(get: { tabs.selected }, set: { tabs.open($0) })) {
                 NavigationStack {
                     CatalogView(routesTab: true)
                         .toolbarBackground(AppDesign.header, for: .navigationBar)
@@ -54,19 +50,17 @@ private struct MainTabs: View {
                         .toolbarColorScheme(.dark, for: .navigationBar)
                 }
                 .padding(.bottom, keyboardVisible ? 0 : dockHeight)
-                .tabEntrance(entrances[.routes, default: 0])
                 .toolbar(.hidden, for: .tabBar)
                 // Sin .id: recrear el NavigationStack durante su maquetación aborta en iOS 18.
-                .environment(\.tabReset, tabResets[.routes, default: 0])
+                .environment(\.tabReset, tabs.resets[.routes, default: 0])
                 .tag(AppDestination.routes)
 
                 integratedPlanner
                     .safeAreaPadding(.bottom, dockHeight)
                     // Inicio no se reacomoda con el teclado: el mapa y el panel quedan quietos detrás.
                     .ignoresSafeArea(.keyboard, edges: .bottom)
-                    .tabEntrance(entrances[.home, default: 0])
                     .toolbar(.hidden, for: .tabBar)
-                    .id("home-\(tabResets[.home, default: 0])")
+                    .id("home-\(tabs.resets[.home, default: 0])")
                     .tag(AppDestination.home)
 
                 NavigationStack {
@@ -76,23 +70,22 @@ private struct MainTabs: View {
                         .toolbarColorScheme(.dark, for: .navigationBar)
                 }
                     .padding(.bottom, keyboardVisible ? 0 : dockHeight)
-                    .tabEntrance(entrances[.favorites, default: 0])
                     .toolbar(.hidden, for: .tabBar)
-                    .environment(\.tabReset, tabResets[.favorites, default: 0])
+                    .environment(\.tabReset, tabs.resets[.favorites, default: 0])
                     .tag(AppDestination.favorites)
             }
 
-            AppDock(selection: selected, confirmsSelection: selected == .home && tripActive,
-                    confirmsReselectionOnly: true, onSelect: select)
+            AppDock(selection: tabs.selected, confirmsSelection: tabs.selected == .home && tabs.tripActive,
+                    confirmsReselectionOnly: true, onSelect: tabs.open)
                 .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { dockHeight = $0 }
                 .ignoresSafeArea(.keyboard, edges: .bottom)
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
-        .onOpenURL { url in if requests.handle(url) { select(.home) } }
+        .onOpenURL { url in if requests.handle(url) { tabs.open(.home) } }
         // Siri, el widget y «Ir con esta ruta» llevan a Inicio.
-        .onChange(of: requests.place) { _, place in if place != nil && selected != .home { select(.home) } }
-        .onChange(of: requests.search) { _, search in if search && selected != .home { select(.home) } }
-        .onChange(of: requests.route?.id) { _, route in if route != nil && selected != .home { select(.home) } }
+        .onChange(of: requests.place) { _, place in if place != nil && tabs.selected != .home { tabs.open(.home) } }
+        .onChange(of: requests.search) { _, search in if search && tabs.selected != .home { tabs.open(.home) } }
+        .onChange(of: requests.route?.id) { _, route in if route != nil && tabs.selected != .home { tabs.open(.home) } }
         .sheet(isPresented: Binding(get: { !welcomeSeen && !Self.skipsWelcome }, set: { if !$0 { welcomeSeen = true } })) {
             WelcomeView {
                 welcomeSeen = true
@@ -102,9 +95,8 @@ private struct MainTabs: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
-        .environment(\.homeTripActive, $tripActive)
-        .environment(\.activeAppDestination, selected)
-        .environment(\.openAppDestination, select)
+        .environment(\.appTabs, tabs)
+        .environment(\.activeAppDestination, tabs.selected)
         .tint(AppDesign.primaryInk)
     }
 
@@ -126,41 +118,6 @@ private struct MainTabs: View {
         return false
         #endif
     }
-
-    private func select(_ destination: AppDestination) {
-        if selected == destination {
-            if destination == .home { tripActive = false }
-            tabResets[destination, default: 0] += 1
-        } else {
-            entrances[destination, default: 0] += 1
-        }
-        // La entrada de la página la anima `tabEntrance`; la burbuja del dock, su propia animación.
-        selected = destination
-    }
-}
-
-private struct TabEntrance: ViewModifier {
-    let trigger: Int
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func body(content: Content) -> some View {
-        if reduceMotion {
-            content
-        } else {
-            // Fundido breve (~0,18 s). Solo opacidad: desplazar la página movía también el encabezado oscuro.
-            // MoveKeyframe salta al valor inicial sin interpolar; un fotograma de duración 0 daba NaN y cerraba la app.
-            content.keyframeAnimator(initialValue: 1.0, trigger: trigger) { view, opacity in
-                view.opacity(opacity)
-            } keyframes: { _ in
-                MoveKeyframe(0.4)
-                CubicKeyframe(1, duration: 0.18)
-            }
-        }
-    }
-}
-
-private extension View {
-    func tabEntrance(_ trigger: Int) -> some View { modifier(TabEntrance(trigger: trigger)) }
 }
 
 private extension UIResponder {
