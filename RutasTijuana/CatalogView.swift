@@ -540,11 +540,11 @@ struct CatalogView: View {
                     if (code?.isEmpty == false) || fare != nil {
                         HStack(spacing: 6) {
                             if let code, !code.isEmpty, code.count <= 8 {
-                                // Texto oscuro sobre el color de la ruta suavizado: contraste suficiente con cualquier color.
-                                Text(code).font(AppDesign.note.weight(.semibold)).foregroundStyle(.primary)
-                                    .padding(.horizontal, 7).padding(.vertical, 2)
-                                    .background(routeColor(feature).opacity(0.2), in: Capsule())
-                                    .overlay { Capsule().strokeBorder(routeColor(feature).opacity(0.6), lineWidth: 1) }
+                                // Texto oscuro sobre el color de la ruta suavizado, sin borde y en seminegrita de 14 pt: el texto
+                                // pequeño con borde de color quedaba al límite del contraste mínimo en la pantalla del iPhone SE.
+                                Text(code).font(AppDesign.type(14, relativeTo: .footnote, weight: .semibold)).foregroundStyle(.primary)
+                                    .padding(.horizontal, 8).padding(.vertical, 3)
+                                    .background(routeColor(feature).opacity(0.15), in: Capsule())
                             }
                             if let fare {
                                 Text(Fare.text(fare)).font(AppDesign.note).foregroundStyle(AppDesign.secondaryInk)

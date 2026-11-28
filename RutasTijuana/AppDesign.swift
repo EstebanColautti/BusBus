@@ -458,7 +458,8 @@ private struct DockCaption: UIViewRepresentable {
 }
 
 private struct AppDestinationAction: EnvironmentKey {
-    static let defaultValue: ((AppDestination) -> Void)? = nil
+    // Constante nil: no hay estado compartido que proteger.
+    nonisolated(unsafe) static let defaultValue: ((AppDestination) -> Void)? = nil
 }
 
 private struct ActiveAppDestination: EnvironmentKey {

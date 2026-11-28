@@ -225,14 +225,29 @@ struct TripPlannerView: View {
     @State private var placeLookup: Task<Void, Never>?
     @State private var geocoder = CLGeocoder()
     @State private var homeStagesExpanded = false
-    @State private var alternative: PlannedTrip?
-    @State private var recommended: PlannedTrip?
-    @State private var showingAlternative = false
-    @State private var alternativeTask: Task<Void, Never>?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var location = LocationService()
+    /// Búsqueda del viaje y sus opciones (recomendada, otra ruta, a pie).
+    @StateObject private var tripSearch = TripSearchSession(walkOnlyEnabled: !Self.uiTesting) { AppleTripWalkingProvider() }
+    private var trip: PlannedTrip? { get { tripSearch.trip } nonmutating set { tripSearch.trip = newValue } }
+    private var message: String { get { tripSearch.message } nonmutating set { tripSearch.message = newValue } }
+    private var showingAlternative: Bool { get { tripSearch.showingAlternative } nonmutating set { tripSearch.showingAlternative = newValue } }
+    private var recommended: PlannedTrip? { tripSearch.recommended }
+    private var alternative: PlannedTrip? { tripSearch.alternative }
+    private var walkOnly: PlannedTrip? { tripSearch.walkOnly }
+    private var searchingAlternative: Bool { tripSearch.searchingAlternative }
+    private var working: Bool { tripSearch.working }
+    private var canRetry: Bool { tripSearch.canRetry }
+    private var canSearchAll: Bool { tripSearch.canSearchAll }
+    private static var uiTesting: Bool {
+        #if DEBUG
+        return ProcessInfo.processInfo.arguments.contains("--ui-testing")
+        #else
+        return false
+        #endif
+    }
     @State private var origin: GeoPoint?
     @State private var destination: GeoPoint?
     @State private var originName = ""
@@ -245,13 +260,7 @@ struct TripPlannerView: View {
     @State private var searchDelay: Task<Void, Never>?
     @State private var selectingOrigin = false
     @State private var places: [MKMapItem] = []
-    @State private var message = ""
-    @State private var transferCache = TripTransferCache()
     /// Red de recorridos de la versión actual del catálogo; se arma una vez y la comparten itinerario y alternativa.
-    @State private var cachedNetwork: TripNetwork?
-    @State private var planner: TripPlanner?
-    @State private var plannedVersion: String?
-    @State private var trip: PlannedTrip?
     /// Viaje en curso recuperado del disco (iOS cerró la app en segundo plano).
     @State private var resumeSnapshot: TripSnapshot?
     /// Aviso visible al retomar un viaje guardado («Retomamos tu viaje a X»).
@@ -262,7 +271,6 @@ struct TripPlannerView: View {
     /// Dirección del destino elegido en la búsqueda (para los recientes).
     @State private var destinationDetail: String?
     /// Opción de ir a pie todo el camino (un viaje de una sola etapa).
-    @State private var walkOnly: PlannedTrip?
     /// Minutos hasta la salida (0 = ahora).
     @State private var departureDelay: Int = 0
     /// Ruta pedida desde «Ir con esta ruta».
@@ -271,22 +279,16 @@ struct TripPlannerView: View {
     @State private var mapReady = false
     /// Aviso breve sobre el mapa («Casa guardada»).
     @State private var toast: String?
-    @State private var searchingAlternative = false
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var requests = TripRequests.shared
     @ObservedObject private var network = NetworkStatus.shared
     @State private var selectedLegIndex: Int?
-    @State private var working = false
-    @State private var paused = false
-    @State private var canRetry = false
-    @State private var task: Task<Void, Never>?
     @State private var search: MKLocalSearch?
     @State private var searchGeneration = UUID()
     @State private var travelling = false
     @FocusState private var searchFocused: Bool
     @State private var camera: MapCameraPosition = .region(AppDesign.city)
     @State private var requiredRouteID: String?
-    @State private var canSearchAll = false
 
     init(catalog: RouteCatalog) {
         self.catalog = catalog
@@ -304,8 +306,6 @@ struct TripPlannerView: View {
             _destination = State(initialValue: line[Int((Double(line.count - 1) * 0.6).rounded())].point)
             _originName = State(initialValue: "Punto de origen")
             _destinationName = State(initialValue: "Punto de destino")
-            _planner = State(initialValue: TripPlanner(network: .init(catalog: catalog), provider: AppleTripWalkingProvider()))
-            _plannedVersion = State(initialValue: catalog.version)
         }
         #endif
     }
@@ -572,7 +572,7 @@ struct TripPlannerView: View {
         .task(id: catalog.version) {
             // Prepara la red en segundo plano: la primera búsqueda ya no espera ese cálculo.
             guard catalog.readyForDistribution else { return }
-            let services = currentNetwork().services
+            let services = tripSearch.network(for: catalog).services
             await Task.detached(priority: .utility) { RouteAccess.warm(services) }.value
         }
         .onChange(of: destinationName) { _, _ in rememberDestination() }
@@ -860,14 +860,7 @@ struct TripPlannerView: View {
         }
     }
 
-    /// Nombre corto de las rutas del viaje («CUIT», «R1 + CAM»).
-    static func routeLabel(_ trip: PlannedTrip) -> String? {
-        let names = trip.legs.compactMap { leg -> String? in
-            if case .ride(let service, _) = leg { return service.shortName.count <= 12 ? service.shortName : nil }
-            return nil
-        }
-        return names.isEmpty ? nil : names.joined(separator: " + ")
-    }
+    static func routeLabel(_ trip: PlannedTrip) -> String? { TripSearchSession.routeLabel(trip) }
 
     private func showToast(_ text: String) {
         withAnimation(homeMotion) { toast = text }
@@ -1075,20 +1068,6 @@ struct TripPlannerView: View {
     }
 
     /// Opción de caminar todo el camino (si está a menos de 6 km), para comparar con el transporte.
-    private func findWalking(origin: GeoPoint, destination: GeoPoint) {
-        guard origin.distance(to: destination) < 6000 else { return }
-        #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--ui-testing") { return }
-        #endif
-        Task {
-            guard let route = try? await AppleTripWalkingProvider().route(from: origin, to: destination),
-                  self.origin == origin, self.destination == destination, trip != nil else { return }
-            walkOnly = PlannedTrip(catalogVersion: catalog.version, legs: [.walk(from: origin, to: destination, route: route)],
-                                   transfers: 0, walkingMeters: route.length, exceedsPreferences: route.length > 800)
-            if recommended == nil, let trip { recommended = trip }
-        }
-    }
-
     /// Pedidos de Siri, el widget, enlaces y «Ir con esta ruta».
     private func handleRequests() {
         if let kind = requests.place {
@@ -1316,7 +1295,7 @@ struct TripPlannerView: View {
     private var startTripButton: some View {
         TripActionButton("Iniciar viaje", fullWidth: true) {
             searchFocused = false
-            alternativeTask?.cancel()
+            tripSearch.stopAlternatives()
             selectedLegIndex = nil
             travelling = true
         }
@@ -1527,24 +1506,8 @@ struct TripPlannerView: View {
     }
 
     private func invalidate() {
-        task?.cancel()
-        alternativeTask?.cancel()
-        recommended = nil
-        alternative = nil
-        walkOnly = nil
-        searchingAlternative = false
-        showingAlternative = false
-        let cancelledPlanner = planner
-        Task { await cancelledPlanner?.cancel() }
-        planner = nil
-        plannedVersion = nil
-        trip = nil
+        tripSearch.invalidate()
         selectedLegIndex = nil
-        paused = false
-        canRetry = false
-        canSearchAll = false
-        working = false
-        message = ""
     }
 
     private func findPlaces(dismissKeyboard: Bool = true) {
@@ -1615,88 +1578,12 @@ struct TripPlannerView: View {
     }
 
     private func calculate() {
-        guard !working else { return }
-        guard catalog.readyForDistribution else {
-            message = "El catálogo aún no está disponible."
-            return
-        }
-        guard let origin, let destination, origin != destination else {
-            message = "Elige un destino distinto del origen."
-            return
-        }
-        if planner == nil || (!paused && plannedVersion != catalog.version) {
-            if plannedVersion != catalog.version { trip = nil }
-            planner = TripPlanner(network: currentNetwork(), provider: AppleTripWalkingProvider(),
-                                  preferences: .init(requiredRouteID: requiredRouteID, departure: departureDate),
-                                  transferCache: transferCache)
-            plannedVersion = catalog.version
-        }
-        guard let activePlanner = planner else { return }
-        working = true
-        canRetry = false
-        message = ""
-        task = Task {
-            do {
-                try Task.checkCancellation()
-                let result = try await activePlanner.searchContinuously(from: origin, to: destination)
-                guard !Task.isCancelled else { return }
-                switch result {
-                case .found(let result):
-                    trip = result
-                    paused = false
-                    showTrip(result, origin: origin, destination: destination)
-                    findAlternative(to: result, origin: origin, destination: destination)
-                    findWalking(origin: origin, destination: destination)
-                case .paused: paused = true; message = "La búsqueda necesita continuar."
-                case .unavailable:
-                    trip = nil
-                    paused = false
-                    canSearchAll = requiredRouteID != nil
-                    message = canSearchAll ? "No se encontró un viaje que use esta ruta." : "No se encontró una conexión con los recorridos disponibles."
-                }
-            } catch TripPlanningError.tryAgainLater {
-                guard !Task.isCancelled else { return }
-                canRetry = true
-                message = "No se pudo completar el cálculo en este momento."
-            } catch {
-                guard !Task.isCancelled else { return }
-                canRetry = true
-                message = "No se pudo calcular el viaje. Comprueba la conexión y vuelve a intentar."
-            }
-            working = false
-        }
-    }
-    private func currentNetwork() -> TripNetwork {
-        if let cachedNetwork, cachedNetwork.version == catalog.version { return cachedNetwork }
-        let network = TripNetwork(catalog: catalog)
-        cachedNetwork = network
-        return network
-    }
-
-    private func findAlternative(to result: PlannedTrip, origin: GeoPoint, destination: GeoPoint) {
-        let routeIDs = Set(result.legs.compactMap { leg -> String? in
-            guard case .ride(let service, _) = leg else { return nil }
-            return service.catalogRouteID ?? service.id
-        })
-        guard !routeIDs.isEmpty else { return }
-        recommended = result
-        alternativeTask?.cancel()
-        searchingAlternative = true
-        alternativeTask = Task {
-            defer { if !Task.isCancelled { searchingAlternative = false } }
-            // La misma red (ya preparada y en caché) sin las rutas del recomendado, a la misma hora de salida.
-            let options = TripPlanner(network: currentNetwork(), provider: AppleTripWalkingProvider(),
-                                      preferences: .init(departure: departureDate, excludedRouteIDs: routeIDs),
-                                      transferCache: transferCache)
-            if case .found(let candidate)? = try? await options.searchContinuously(
-                from: origin, to: destination, timeout: .seconds(35)
-            ), !Task.isCancelled, candidate.legs.contains(where: { if case .ride = $0 { return true }; return false }),
-               // Solo si de verdad es distinta: otra ruta y no el mismo tiempo y caminata.
-               Self.routeLabel(candidate) != Self.routeLabel(result),
-               abs((candidate.duration ?? 0) - (result.duration ?? 0)) >= 60
-                || abs(candidate.walkingMeters - result.walkingMeters) >= 100 {
-                withAnimation(homeMotion) { alternative = candidate }
-            }
+        let motion = homeMotion
+        let from = origin, to = destination
+        tripSearch.calculate(catalog: catalog, origin: from, destination: to, requiredRouteID: requiredRouteID,
+                         departure: departureDate, animate: { change in withAnimation(motion) { change() } }) { result in
+            guard let from, let to else { return }
+            showTrip(result, origin: from, destination: to)
         }
     }
 

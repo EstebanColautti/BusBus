@@ -64,7 +64,8 @@ enum SavedPlaces {
     private let monitor = NWPathMonitor()
 
     private init() {
-        monitor.pathUpdateHandler = { path in
+        // @Sendable explícito: con Swift 6 el cierre heredaría el actor principal y la cola del monitor lo detendría.
+        monitor.pathUpdateHandler = { @Sendable path in
             let online = path.status == .satisfied
             Task { @MainActor in NetworkStatus.shared.online = online }
         }

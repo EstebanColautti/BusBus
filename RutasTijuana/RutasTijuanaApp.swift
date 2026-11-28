@@ -119,7 +119,9 @@ private struct MainTabs: View {
 
     private static var skipsWelcome: Bool {
         #if DEBUG
-        return ProcessInfo.processInfo.arguments.contains("--ui-testing")
+        // Cualquier lanzamiento de prueba (también los de catálogo sin «--ui-testing»): en un simulador nuevo,
+        // como el del iPhone SE, la bienvenida tapaba el dock.
+        return ProcessInfo.processInfo.arguments.contains { $0 == "--ui-testing" || $0.hasPrefix("--catalog-") }
         #else
         return false
         #endif

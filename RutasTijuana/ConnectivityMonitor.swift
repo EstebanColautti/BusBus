@@ -2,7 +2,7 @@ import Foundation
 import Network
 import Combine
 
-final class ConnectivityMonitor: ObservableObject {
+@MainActor final class ConnectivityMonitor: ObservableObject {
     @Published private(set) var isConnected = true
     private let monitor = NWPathMonitor()
     private let queue = DispatchQueue(label: "connectivity")
@@ -14,9 +14,10 @@ final class ConnectivityMonitor: ObservableObject {
             return
         }
         #endif
-        monitor.pathUpdateHandler = { [weak self] path in
+        // El monitor avisa en su propia cola; el estado se publica en el actor principal.
+        monitor.pathUpdateHandler = { @Sendable [weak self] path in
             let connected = path.status == .satisfied
-            DispatchQueue.main.async { self?.isConnected = connected }
+            Task { @MainActor in self?.isConnected = connected }
         }
         monitor.start(queue: queue)
     }

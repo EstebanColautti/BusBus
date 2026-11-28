@@ -372,7 +372,7 @@ import Accessibility
         content.body = body
         content.sound = .default
         content.interruptionLevel = .timeSensitive
-        UNUserNotificationCenter.current().add(.init(identifier: session + "-\(index)" + suffix, content: content, trigger: nil)) { _ in }
+        UNUserNotificationCenter.current().add(.init(identifier: session + "-\(index)" + suffix, content: content, trigger: nil)) { @Sendable _ in }
     }
 
     private func receive(_ fix: WalkingFix) {

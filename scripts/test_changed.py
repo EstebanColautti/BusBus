@@ -26,14 +26,14 @@ ROOT = Path(__file__).resolve().parents[1]
 LOGIC_FILES = {
     'FavoriteRoutes.swift', 'TransitRoute.swift', 'RouteCatalog.swift', 'CatalogPublic.swift',
     'CatalogPackage.swift', 'JourneyScenario.swift', 'CatalogSync.swift', 'CatalogCache.swift',
-    'WalkingNavigation.swift', 'TransitProgress.swift', 'TripPlanner.swift', 'RouteAccess.swift',
+    'WalkingNavigation.swift', 'TransitProgress.swift', 'TripPlanner.swift', 'RouteAccess.swift', 'TripSearchSession.swift',
 }
 
 # Área de la app → pruebas de interfaz, de la más a la menos representativa.
 UI_AREAS = [
     (r'RutasTijuana/(AppDesign|RutasTijuanaApp)\.swift$|RutasTijuana/(Assets\.xcassets|Typography)/',
      ['testMainNavigation', 'testDockSelectionStaysPutWithKeyboard', 'testCurrentScreensAccessibilityAudit']),
-    (r'RutasTijuana/(TripPlannerView|LocationService)\.swift$',
+    (r'RutasTijuana/(TripPlannerView|TripSearchSession|LocationService)\.swift$',
      ['testMainNavigation', 'testDockFinishesActiveTrip']),
     (r'RutasTijuana/(TripTravelView|TransitProgress|NavigationActivityController|NavigationAttributes)\.swift$',
      ['testDockFinishesActiveTrip', 'testHomeWalkingBadge']),

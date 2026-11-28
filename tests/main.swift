@@ -570,6 +570,36 @@ func testExcludedRoutes() async throws {
     print("Pruebas de rutas excluidas y turno de caminatas correctas")
 }
 try await testExcludedRoutes()
+
+@MainActor
+func testTripSearchSession() async throws {
+    let stops = (0..<3).map { TransitStop(id: "sess-\($0)", name: "Stop \($0)",
+        point: GeoPoint(latitude: 32 + Double($0) * 0.01, longitude: -117)) }
+    let network = TripNetwork(version: "session", services: [
+        // Con trazado, para que cada opción tenga duración medible.
+        TripService(id: "one", name: "R1: Uno", direction: nil, stops: Array(stops[0...1]), circular: false,
+                    geometry: [stops[0...1].map(\.point)]),
+        TripService(id: "two", name: "R2: Dos", direction: nil, stops: Array(stops[1...2]), circular: false,
+                    geometry: [stops[1...2].map(\.point)]),
+        TripService(id: "direct", name: "R3: Directa", direction: nil, stops: [stops[0], stops[2]], circular: false,
+                    geometry: [[stops[0].point, stops[2].point]]),
+    ])
+    let session = TripSearchSession(walkOnlyEnabled: false) { SyntheticTripWalkingProvider() }
+    var framed: PlannedTrip?
+    session.calculate(network: network, origin: stops[0].point, destination: stops[2].point, requiredRouteID: nil, departure: nil) { framed = $0 }
+    check(session.working, "La búsqueda queda en curso")
+    for _ in 0..<400 where session.working || session.searchingAlternative { try await Task.sleep(nanoseconds: 10_000_000) }
+    check(!session.working && session.trip != nil && framed != nil, "Encuentra el viaje y avisa para encuadrar el mapa")
+    check(TripSearchSession.routeLabel(session.trip!) == "R3", "Recomienda la ruta directa")
+    check(session.recommended != nil && session.alternative.map(TripSearchSession.routeLabel) == "R1 + R2",
+          "La otra opción usa rutas distintas")
+    session.invalidate()
+    check(session.trip == nil && session.alternative == nil && session.recommended == nil && session.message.isEmpty, "Invalidar limpia todo")
+    session.calculate(network: network, origin: stops[0].point, destination: stops[0].point, requiredRouteID: nil, departure: nil)
+    check(session.message == "Elige un destino distinto del origen." && !session.working, "Origen y destino iguales")
+    print("Pruebas de la búsqueda de Inicio correctas")
+}
+try await testTripSearchSession()
 try await testSnappedWalkingRoutes()
 
 

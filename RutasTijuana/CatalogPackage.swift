@@ -3,13 +3,14 @@ import Foundation
 import ImageIO
 #endif
 
-protocol CatalogMediaCache {
+protocol CatalogMediaCache: Sendable {
     func contains(_ asset: CatalogAsset, digest: (Data) -> String) throws -> Bool
     func store(_ data: Data, asset: CatalogAsset, digest: (Data) -> String) throws
     func collect(keeping ids: Set<String>) throws
 }
 
-final class FileCatalogMediaCache: CatalogMediaCache {
+/// Sin estado mutable: solo la carpeta, y cada foto se guarda con el nombre de su huella.
+final class FileCatalogMediaCache: CatalogMediaCache, @unchecked Sendable {
     let directory: URL
     init(directory: URL) throws {
         self.directory = directory

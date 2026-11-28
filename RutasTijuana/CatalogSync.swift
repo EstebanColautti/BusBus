@@ -64,7 +64,8 @@ struct PublishedCatalog: Codable {
     }
 }
 struct CatalogSnapshot: Sendable { let version: String; let sha256: String; let data: Data }
-protocol CatalogCache {
+/// `Sendable`: la sincronización corre fuera del hilo principal mientras la app lee la misma caché.
+protocol CatalogCache: Sendable {
     func snapshots() throws -> [CatalogSnapshot]
     func replace(_ snapshot: CatalogSnapshot) throws
     func remove(versions: Set<String>) throws
@@ -85,13 +86,13 @@ extension CatalogSnapshot {
         return try decoded.catalog()
     }
 }
-protocol CatalogTransport { func fetch(_ url: URL, limit: Int) async throws -> Data }
+protocol CatalogTransport: Sendable { func fetch(_ url: URL, limit: Int) async throws -> Data }
 enum CatalogSyncError: Error { case format, integrity, address, response, tooLarge, storage }
 
-struct CatalogSynchronizer {
+struct CatalogSynchronizer: Sendable {
     let transport: any CatalogTransport
     let cache: any CatalogCache
-    let digest: (Data) -> String
+    let digest: @Sendable (Data) -> String
     let allowLoopbackHTTP: Bool
     var mediaCache: (any CatalogMediaCache)? = nil
     static let maximumBytes = 16 * 1024 * 1024

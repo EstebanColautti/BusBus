@@ -1,4 +1,5 @@
-import ActivityKit
+// `Activity` aún no se declara `Sendable`; ActivityKit permite actualizarla desde cualquier hilo.
+@preconcurrency import ActivityKit
 import Foundation
 
 /// Mantiene una sola actividad en vivo por viaje: se crea al empezar, cambia con cada etapa y termina al llegar.

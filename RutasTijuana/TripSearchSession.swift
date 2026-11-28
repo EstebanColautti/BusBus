@@ -1,0 +1,193 @@
+import Combine
+import Foundation
+
+/// Búsqueda de Inicio: el viaje recomendado, otra opción con rutas distintas y la opción a pie.
+/// Antes vivía en `TripPlannerView` como una docena de `@State` y tareas sueltas; aquí se puede probar sin la vista
+/// (el proveedor de caminatas se inyecta). La vista solo encuadra el mapa y anima lo que cambia.
+@MainActor final class TripSearchSession: ObservableObject {
+    @Published var trip: PlannedTrip?
+    @Published var message = ""
+    @Published var showingAlternative = false
+    @Published private(set) var recommended: PlannedTrip?
+    @Published private(set) var alternative: PlannedTrip?
+    @Published private(set) var walkOnly: PlannedTrip?
+    @Published private(set) var searchingAlternative = false
+    @Published private(set) var working = false
+    @Published private(set) var paused = false
+    @Published private(set) var canRetry = false
+    @Published private(set) var canSearchAll = false
+
+    private let makeProvider: () -> any TripWalkingProvider
+    /// La opción a pie usa Apple Maps directamente; las pruebas de interfaz la omiten.
+    private let walkOnlyEnabled: Bool
+    private let transferCache = TripTransferCache()
+    private var cachedNetwork: TripNetwork?
+    private var planner: TripPlanner?
+    private var plannedVersion: String?
+    private var task: Task<Void, Never>?
+    private var alternativeTask: Task<Void, Never>?
+    private var walkTask: Task<Void, Never>?
+    /// Consulta vigente: lo que llega de una anterior se descarta.
+    private var query: (origin: GeoPoint, destination: GeoPoint)?
+
+    init(walkOnlyEnabled: Bool = true, makeProvider: @escaping () -> any TripWalkingProvider) {
+        self.walkOnlyEnabled = walkOnlyEnabled
+        self.makeProvider = makeProvider
+    }
+
+    /// Red del catálogo, armada una vez por versión.
+    func network(for catalog: RouteCatalog) -> TripNetwork {
+        if let cachedNetwork, cachedNetwork.version == catalog.version { return cachedNetwork }
+        let network = TripNetwork(catalog: catalog)
+        cachedNetwork = network
+        return network
+    }
+
+    /// Calcula el viaje. `onFound` encuadra el mapa; `animate` envuelve la llegada de la alternativa.
+    func calculate(catalog: RouteCatalog, origin: GeoPoint?, destination: GeoPoint?, requiredRouteID: String?,
+                   departure: Date?, animate: @escaping (@escaping () -> Void) -> Void = { $0() },
+                   onFound: @escaping (PlannedTrip) -> Void = { _ in }) {
+        guard !working else { return }
+        guard catalog.readyForDistribution else {
+            message = "El catálogo aún no está disponible."
+            return
+        }
+        calculate(network: network(for: catalog), origin: origin, destination: destination, requiredRouteID: requiredRouteID,
+                  departure: departure, animate: animate, onFound: onFound)
+    }
+
+    /// Lo mismo sobre una red ya armada (las pruebas la construyen sin catálogo).
+    func calculate(network: TripNetwork, origin: GeoPoint?, destination: GeoPoint?, requiredRouteID: String?,
+                   departure: Date?, animate: @escaping (@escaping () -> Void) -> Void = { $0() },
+                   onFound: @escaping (PlannedTrip) -> Void = { _ in }) {
+        guard !working else { return }
+        guard let origin, let destination, origin != destination else {
+            message = "Elige un destino distinto del origen."
+            return
+        }
+        if planner == nil || (!paused && plannedVersion != network.version) {
+            if plannedVersion != network.version { trip = nil }
+            planner = TripPlanner(network: network, provider: makeProvider(),
+                                  preferences: .init(requiredRouteID: requiredRouteID, departure: departure),
+                                  transferCache: transferCache)
+            plannedVersion = network.version
+        }
+        guard let activePlanner = planner else { return }
+        query = (origin, destination)
+        working = true
+        canRetry = false
+        message = ""
+        task = Task {
+            do {
+                try Task.checkCancellation()
+                let result = try await activePlanner.searchContinuously(from: origin, to: destination)
+                guard !Task.isCancelled else { return }
+                switch result {
+                case .found(let result):
+                    trip = result
+                    paused = false
+                    onFound(result)
+                    findAlternative(to: result, network: network, origin: origin, destination: destination,
+                                    departure: departure, animate: animate)
+                    findWalking(catalogVersion: network.version, origin: origin, destination: destination)
+                case .paused: paused = true; message = "La búsqueda necesita continuar."
+                case .unavailable:
+                    trip = nil
+                    paused = false
+                    canSearchAll = requiredRouteID != nil
+                    message = canSearchAll ? "No se encontró un viaje que use esta ruta." : "No se encontró una conexión con los recorridos disponibles."
+                }
+            } catch TripPlanningError.tryAgainLater {
+                guard !Task.isCancelled else { return }
+                canRetry = true
+                message = "No se pudo completar el cálculo en este momento."
+            } catch {
+                guard !Task.isCancelled else { return }
+                canRetry = true
+                message = "No se pudo calcular el viaje. Comprueba la conexión y vuelve a intentar."
+            }
+            working = false
+        }
+    }
+
+    /// Descarta la búsqueda y sus opciones (otro origen, otro destino u otra ruta pedida).
+    func invalidate() {
+        task?.cancel()
+        alternativeTask?.cancel()
+        walkTask?.cancel()
+        query = nil
+        recommended = nil
+        alternative = nil
+        walkOnly = nil
+        searchingAlternative = false
+        showingAlternative = false
+        let cancelledPlanner = planner
+        Task { await cancelledPlanner?.cancel() }
+        planner = nil
+        plannedVersion = nil
+        trip = nil
+        paused = false
+        canRetry = false
+        canSearchAll = false
+        working = false
+        message = ""
+    }
+
+    /// Al empezar el viaje: la búsqueda de otra opción ya no sirve y no debe ocupar el turno de caminatas.
+    func stopAlternatives() {
+        alternativeTask?.cancel()
+        walkTask?.cancel()
+    }
+
+    /// Nombre corto de las rutas del viaje («CUIT», «R1 + CAM»).
+    static func routeLabel(_ trip: PlannedTrip) -> String? {
+        let names = trip.legs.compactMap { leg -> String? in
+            if case .ride(let service, _) = leg { return service.shortName.count <= 12 ? service.shortName : nil }
+            return nil
+        }
+        return names.isEmpty ? nil : names.joined(separator: " + ")
+    }
+
+    /// Solo se ofrece si de verdad es distinta: viaja en transporte, con otras rutas y no el mismo tiempo y caminata.
+    static func isDistinctAlternative(_ candidate: PlannedTrip, to result: PlannedTrip) -> Bool {
+        candidate.legs.contains(where: { if case .ride = $0 { return true }; return false })
+            && routeLabel(candidate) != routeLabel(result)
+            && (abs((candidate.duration ?? 0) - (result.duration ?? 0)) >= 60 || abs(candidate.walkingMeters - result.walkingMeters) >= 100)
+    }
+
+    private func findAlternative(to result: PlannedTrip, network: TripNetwork, origin: GeoPoint, destination: GeoPoint,
+                                 departure: Date?, animate: @escaping (@escaping () -> Void) -> Void) {
+        let routeIDs = Set(result.legs.compactMap { leg -> String? in
+            guard case .ride(let service, _) = leg else { return nil }
+            return service.catalogRouteID ?? service.id
+        })
+        guard !routeIDs.isEmpty else { return }
+        recommended = result
+        alternativeTask?.cancel()
+        searchingAlternative = true
+        // La misma red (ya preparada y en caché) sin las rutas del recomendado, a la misma hora de salida.
+        let options = TripPlanner(network: network, provider: makeProvider(),
+                                  preferences: .init(departure: departure, excludedRouteIDs: routeIDs),
+                                  transferCache: transferCache)
+        alternativeTask = Task {
+            defer { if !Task.isCancelled { searchingAlternative = false } }
+            if case .found(let candidate)? = try? await options.searchContinuously(from: origin, to: destination, timeout: .seconds(35)),
+               !Task.isCancelled, Self.isDistinctAlternative(candidate, to: result) {
+                animate { self.alternative = candidate }
+            }
+        }
+    }
+
+    private func findWalking(catalogVersion: String, origin: GeoPoint, destination: GeoPoint) {
+        guard walkOnlyEnabled, origin.distance(to: destination) < 6000 else { return }
+        let provider = makeProvider()
+        walkTask?.cancel()
+        walkTask = Task {
+            guard let route = try? await provider.route(from: origin, to: destination), !Task.isCancelled,
+                  query?.origin == origin, query?.destination == destination, let trip else { return }
+            walkOnly = PlannedTrip(catalogVersion: catalogVersion, legs: [.walk(from: origin, to: destination, route: route)],
+                                   transfers: 0, walkingMeters: route.length, exceedsPreferences: route.length > 800)
+            if recommended == nil { recommended = trip }
+        }
+    }
+}

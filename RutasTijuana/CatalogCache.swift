@@ -2,7 +2,8 @@
 import Foundation
 import SQLite3
 
-final class SQLiteCatalogCache: CatalogCache {
+/// La conexión se abre con `SQLITE_OPEN_FULLMUTEX`: SQLite serializa el acceso desde cualquier hilo.
+final class SQLiteCatalogCache: CatalogCache, @unchecked Sendable {
     private var database: OpaquePointer?
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     init(url: URL) throws {
