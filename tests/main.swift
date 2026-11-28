@@ -164,7 +164,8 @@ geometryScenario.circular = true
 geometryScenario.routeGeometry = [[geometryA, geometryB, geometryC, geometryA]]
 check(geometryScenario.mappedSection(for: [geometryStops[2], geometryStops[0], geometryStops[1]]) == [geometryC, geometryA, geometryB], "Circular section crosses its origin")
 
-final class MemoryCatalogCache: CatalogCache {
+// Dobles de prueba: se usan desde una sola tarea a la vez, sin acceso concurrente.
+final class MemoryCatalogCache: CatalogCache, @unchecked Sendable {
     var snapshot: CatalogSnapshot?
     var attempted: Date?
     var succeeded: Date?
@@ -182,7 +183,7 @@ final class MemoryCatalogCache: CatalogCache {
     func lastSuccess() throws -> Date? { succeeded }
     func recordSuccess(_ date: Date) throws { succeeded = date }
 }
-final class FixtureCatalogTransport: CatalogTransport {
+final class FixtureCatalogTransport: CatalogTransport, @unchecked Sendable {
     var values: [URL: Data] = [:]
     var calls = 0
     func fetch(_ url: URL, limit: Int) async throws -> Data {
@@ -207,7 +208,7 @@ let syncTransport = FixtureCatalogTransport()
 let validManifest = CatalogManifest(version:"one",schemaVersion:2,bytes:publishedData.count,sha256:fixtureDigest(publishedData),downloadURL:snapshotURL)
 syncTransport.values[syncEndpoint] = try JSONEncoder().encode(validManifest)
 syncTransport.values[snapshotURL] = publishedData
-let synchronizer = CatalogSynchronizer(transport:syncTransport,cache:syncCache,digest:fixtureDigest,allowLoopbackHTTP:false)
+let synchronizer = CatalogSynchronizer(transport:syncTransport,cache:syncCache,digest:{ @Sendable in fixtureDigest($0) },allowLoopbackHTTP:false)
 let firstSync = try await synchronizer.update(from:syncEndpoint,force:false,now:Date(timeIntervalSince1970:1000))
 check(firstSync?.features.count == 1, "Descarga del catálogo")
 check(syncCache.snapshot?.data == publishedData, "Contenido conservado sin cambios")
@@ -235,7 +236,7 @@ let relativeCache = MemoryCatalogCache()
 let relativeTransport = FixtureCatalogTransport()
 relativeTransport.values[syncEndpoint] = try JSONEncoder().encode(CatalogManifest(version:"one",schemaVersion:2,bytes:publishedData.count,sha256:fixtureDigest(publishedData),downloadURL:URL(string:"?version=one")!))
 relativeTransport.values[snapshotURL] = publishedData
-let relativeSync = CatalogSynchronizer(transport:relativeTransport,cache:relativeCache,digest:fixtureDigest,allowLoopbackHTTP:false)
+let relativeSync = CatalogSynchronizer(transport:relativeTransport,cache:relativeCache,digest:{ @Sendable in fixtureDigest($0) },allowLoopbackHTTP:false)
 check(try await relativeSync.update(from:syncEndpoint,force:true)?.features.count == 1, "Dirección de descarga relativa")
 let tooBig = CatalogManifest(version:"two",schemaVersion:2,bytes:CatalogSynchronizer.maximumBytes+1,sha256:fixtureDigest(publishedData),downloadURL:snapshotURL)
 relativeTransport.values[syncEndpoint] = try JSONEncoder().encode(tooBig)
@@ -581,7 +582,7 @@ func testTripSearchSession() async throws {
     ])
     let session = TripSearchSession(walkOnlyEnabled: false) { SyntheticTripWalkingProvider() }
     var framed: PlannedTrip?
-    session.calculate(network: network, origin: stops[0].point, destination: stops[2].point, requiredRouteID: nil, departure: nil) { framed = $0 }
+    session.calculate(network: network, origin: stops[0].point, destination: stops[2].point, requiredRouteID: nil, departure: nil, onFound: { framed = $0 })
     check(session.working, "La búsqueda queda en curso")
     for _ in 0..<400 where session.working || session.searchingAlternative { try await Task.sleep(nanoseconds: 10_000_000) }
     check(!session.working && session.trip != nil && framed != nil, "Encuentra el viaje y avisa para encuadrar el mapa")
@@ -909,7 +910,7 @@ imageTransport.values[syncEndpoint] = try JSONEncoder().encode(imageManifest)
 imageTransport.values[snapshotURL] = imageCatalog
 let imageURL = URL(string: "?asset=example", relativeTo: syncEndpoint)!.absoluteURL
 imageTransport.values[imageURL] = packageImage
-let imageSync = CatalogSynchronizer(transport: imageTransport, cache: imageCache, digest: imageDigest, allowLoopbackHTTP: false, mediaCache: mediaCache)
+let imageSync = CatalogSynchronizer(transport: imageTransport, cache: imageCache, digest: { @Sendable in imageDigest($0) }, allowLoopbackHTTP: false, mediaCache: mediaCache)
 _ = try await imageSync.update(from: syncEndpoint, force: true)
 check(try mediaCache.contains(asset, digest: imageDigest), "Images are checked and stored before catalog replacement")
 try FileManager.default.removeItem(at: mediaCache.url(for: imageKey)!)

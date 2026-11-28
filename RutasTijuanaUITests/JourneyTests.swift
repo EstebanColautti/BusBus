@@ -162,8 +162,7 @@ final class JourneyTests: XCTestCase {
         XCTAssertFalse(app.buttons["header-favorites"].exists)
         capture("Inicio con buscador de destinos")
 
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.40)).tap()
-        XCTAssertTrue(app.buttons["Elegir origen"].waitForExistence(timeout: 10))
+        markDestinationOnMap()
         XCTAssertTrue(app.descendants(matching: .any)["home-destination"].exists)
         capture("Destino marcado sin permiso de ubicación")
         tap("Reducir panel")
@@ -184,8 +183,7 @@ final class JourneyTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.textFields["trip-place-search"].waitForExistence(timeout: 15))
         XCTAssertFalse(app.buttons["home-recent-0"].exists)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.40)).tap()
-        XCTAssertTrue(app.buttons["Elegir origen"].waitForExistence(timeout: 10))
+        markDestinationOnMap()
         let resolved = expectation(for: NSPredicate(format: "exists == false"),
                                    evaluatedWith: app.staticTexts["Buscando dirección…"])
         wait(for: [resolved], timeout: 20)
@@ -338,8 +336,7 @@ final class JourneyTests: XCTestCase {
         let types: XCUIAccessibilityAuditType = [.contrast, .elementDetection, .hitRegion, .sufficientElementDescription, .trait]
         XCTAssertTrue(app.textFields["trip-place-search"].waitForExistence(timeout: 15))
         try audit("Inicio actual", types: types)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.40)).tap()
-        XCTAssertTrue(app.buttons["Elegir origen"].waitForExistence(timeout: 10))
+        markDestinationOnMap()
         try audit("Destino actual", types: types)
         tap("dock-Rutas")
         XCTAssertTrue(app.textFields["catalog-search"].waitForExistence(timeout: 10))
@@ -674,6 +671,17 @@ final class JourneyTests: XCTestCase {
         capture("Inicio al volver al inicio")
     }
 
+
+    /// Marca un destino tocando el mapa. El mapa a veces ignora el primer toque (aún cargando o sobre un punto de
+    /// interés de Apple): se reintenta en puntos cercanos antes de fallar.
+    private func markDestinationOnMap(file: StaticString = #filePath, line: UInt = #line) {
+        let origin = app.buttons["Elegir origen"]
+        for offset in [CGVector(dx: 0.45, dy: 0.40), CGVector(dx: 0.55, dy: 0.36), CGVector(dx: 0.40, dy: 0.46)] {
+            app.coordinate(withNormalizedOffset: offset).tap()
+            if origin.waitForExistence(timeout: 5) { return }
+        }
+        XCTFail("Tocar el mapa no marcó un destino", file: file, line: line)
+    }
 
     private func tap(_ identifier: String) {
         let button = app.buttons[identifier]
