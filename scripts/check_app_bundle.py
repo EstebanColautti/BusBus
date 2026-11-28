@@ -14,7 +14,7 @@ def validate(app):
     assert 'location' in info.get('UIBackgroundModes', [])
     assert info.get('NSLocationWhenInUseUsageDescription')
     assert info.get('NSLocationTemporaryUsageDescriptionDictionary', {}).get('WalkingNavigation')
-    assert 'NSLocationAlwaysAndWhenInUseUsageDescription' not in info
+    assert info.get('NSLocationAlwaysAndWhenInUseUsageDescription')
     assert not info.get('NSAppTransportSecurity', {}).get('NSAllowsArbitraryLoads')
     with (app / 'PrivacyInfo.xcprivacy').open('rb') as file:
         privacy = plistlib.load(file)
