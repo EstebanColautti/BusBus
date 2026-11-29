@@ -81,12 +81,14 @@ import Accessibility
         connectLocations()
     }
 
+    private static let locationErrorMessage = "No se pudo actualizar tu ubicación."
+
     private func connectLocations() {
         locations.onFix = { [weak self] fix in self?.receive(fix) }
         locations.onDenied = { [weak self] in
             self?.pause("La ubicación está desactivada. Puedes confirmar cada etapa manualmente.")
         }
-        locations.onError = { [weak self] _ in self?.message = "No se pudo actualizar tu ubicación." }
+        locations.onError = { [weak self] _ in self?.message = Self.locationErrorMessage }
     }
     var leg: TripLeg? { trip.legs.indices.contains(index) ? trip.legs[index] : nil }
     var finished: Bool { index >= trip.legs.count }
@@ -411,6 +413,7 @@ import Accessibility
 
     private func receive(_ fix: WalkingFix) {
         guard active, !paused, let leg else { return }
+        if message == Self.locationErrorMessage { message = "" }
         switch leg {
         case .walk:
             receiveWalking(fix)
@@ -572,6 +575,7 @@ struct TripTravelView: View {
     }
 
     private var shareText: String {
+        if model.finished { return "Llegué a " + destinationName + " (BusBus)." }
         let seconds: Double? = {
             guard let leg = model.leg else { return nil }
             switch leg {
@@ -778,7 +782,7 @@ struct TripTravelView: View {
                         title: "Llegaste al destino", detail: destinationName.isEmpty ? nil : destinationName)
             HStack(spacing: 0) {
                 if let seconds = model.trip.duration { figure(split(WalkingFormat.minutes(seconds))).accessibilityLabel(WalkingFormat.minutes(seconds) + " de viaje") }
-                if walked >= 1 { figure(split(WalkingFormat.distance(walked) + " a pie")).accessibilityLabel(WalkingFormat.distance(walked) + " a pie") }
+                if walked >= 1 { figure(WalkingFormat.distance(walked), "a pie").accessibilityLabel(WalkingFormat.distance(walked) + " a pie") }
             }
             .padding(.vertical, 12)
             .appCard()

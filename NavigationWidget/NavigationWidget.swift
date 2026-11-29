@@ -64,7 +64,9 @@ private struct ArrivalFigure: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 0) {
             if let arrival = state.arrival, state.kind != .arrived {
+                // La región lateral de la isla es angosta: la hora no se parte en renglones, se ajusta.
                 Text(arrival, style: .time).font(.title3.weight(.semibold)).monospacedDigit()
+                    .lineLimit(1).minimumScaleFactor(0.7).fixedSize(horizontal: true, vertical: false)
                 Text("llegada").font(.caption2).foregroundStyle(.white.opacity(0.65))
             } else if state.meters > 0 {
                 Text(distance(state.meters)).font(.title3.weight(.semibold)).monospacedDigit()

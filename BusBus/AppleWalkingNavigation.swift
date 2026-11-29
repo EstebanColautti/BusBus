@@ -146,6 +146,8 @@ extension MKPolyline {
         onFix?(WalkingFix(point: GeoPoint(latitude: fix.coordinate.latitude, longitude: fix.coordinate.longitude), accuracy: fix.horizontalAccuracy, timestamp: fix.timestamp, course: fix.course, speed: fix.speed))
     }
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        // Error pasajero: Core Location sigue intentando y la siguiente lectura llega sola.
+        if (error as? CLError)?.code == .locationUnknown { return }
         onError?("Actualizando ubicación…")
     }
 }
