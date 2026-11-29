@@ -555,6 +555,454 @@ final class JourneyTests: XCTestCase {
 
 
 
+    // MARK: Recorrido de demostración
+
+    private var shotCount = 0
+    private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+
+    /// Pantallas ya aprobadas en pasadas anteriores (scripts/demo_captures.py): no se vuelven a capturar.
+    private lazy var approved: Set<String> = {
+        guard let path = ProcessInfo.processInfo.environment["DEMO_HAVE_FILE"],
+              let text = try? String(contentsOfFile: path, encoding: .utf8) else { return [] }
+        return Set(text.split(separator: "\n").map(String.init))
+    }()
+
+    /// Si alguna de estas pantallas falta: los pasos solo visuales se saltan cuando todas están aprobadas.
+    private func need(_ names: String...) -> Bool { names.contains { !approved.contains($0) } }
+
+    /// Anota una pantalla en el orden del recorrido (para el ZIP) sin capturarla.
+    private func noteOrder(_ name: String) {
+        guard let folder = ProcessInfo.processInfo.environment["DEMO_SHOTS_DIR"] else { return }
+        let path = folder + "/orden.txt"
+        if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
+        guard let handle = FileHandle(forWritingAtPath: path) else { return }
+        handle.seekToEndOfFile()
+        handle.write(Data((name + "\n").utf8))
+        try? handle.close()
+    }
+
+    /// Captura de pantalla completa (barra de estado y avisos del sistema incluidos), numerada en orden.
+    /// Anota el nombre en el orden del recorrido aunque ya esté aprobada.
+    private func shot(_ name: String, settle: TimeInterval = 1.2) {
+        noteOrder(name)
+        guard !approved.contains(name) else { return }
+        RunLoop.current.run(until: Date().addingTimeInterval(settle))
+        shotCount += 1
+        let screenshot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = String(format: "demo-%03d ", shotCount) + name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        if let folder = ProcessInfo.processInfo.environment["DEMO_SHOTS_DIR"] {
+            let file = URL(fileURLWithPath: folder).appendingPathComponent(String(format: "%03d ", shotCount) + name + ".png")
+            try? screenshot.pngRepresentation.write(to: file)
+        }
+    }
+
+    /// Señal para scripts/demo_captures.py (archivo vacío en la carpeta de la pasada).
+    private func signal(_ name: String) {
+        guard let folder = ProcessInfo.processInfo.environment["DEMO_SHOTS_DIR"] else { return }
+        FileManager.default.createFile(atPath: folder + "/" + name, contents: nil)
+    }
+
+    private func persistText(_ text: String, named name: String) {
+        guard let folder = ProcessInfo.processInfo.environment["DEMO_SHOTS_DIR"] else { return }
+        try? text.write(to: URL(fileURLWithPath: folder).appendingPathComponent(name), atomically: true, encoding: .utf8)
+    }
+
+    @discardableResult private func softTap(_ element: XCUIElement, timeout: TimeInterval = 8) -> Bool {
+        guard element.waitForExistence(timeout: timeout) else { return false }
+        _ = element.waitForHittable(timeout: 3)
+        guard element.isHittable else { return false }
+        element.tap()
+        return true
+    }
+
+    /// Permisos en el orden en que la app los pide: el primero de la cola nombra la captura del próximo diálogo.
+    private var pendingPermissions = ["Permiso de ubicación", "Permiso de avisos"]
+
+    /// Registra el manejo de permisos: XCTest, por su cuenta, los cierra con «No permitir» al consultar la app.
+    /// Este monitor tiene prioridad: captura el diálogo y elige permitir.
+    private func handlePermissionsForDemo() {
+        addUIInterruptionMonitor(withDescription: "Permisos de la demostración") { [unowned self] alert in
+            // El nombre sale del texto del diálogo, no del orden: la app puede pedir un permiso dos veces.
+            let name = alert.label.localizedCaseInsensitiveContains("notificaciones") ? "Permiso de avisos" : "Permiso de ubicación"
+            self.shot(name, settle: 0.6)
+            let allow = NSPredicate(format: "(label CONTAINS[c] 'usar la app' OR label CONTAINS[c] 'uso de la app' OR label ==[c] 'Permitir' OR label ==[c] 'Allow') AND NOT (label BEGINSWITH[c] 'No ')")
+            let button = alert.buttons.matching(allow).firstMatch
+            guard button.exists else { return false }
+            button.tap()
+            self.pendingPermissions.removeAll { $0 == name }
+            return true
+        }
+    }
+
+    /// Espera el diálogo de un permiso, lo captura y lo acepta tocando «Permitir» en el propio diálogo del sistema.
+    private func acceptSystemAlert(_ name: String, timeout: TimeInterval = 15) {
+        let allow = NSPredicate(format: "(label CONTAINS[c] 'usar la app' OR label CONTAINS[c] 'uso de la app' OR label ==[c] 'Permitir' OR label ==[c] 'Allow') AND NOT (label BEGINSWITH[c] 'No ')")
+        let deadline = Date().addingTimeInterval(timeout)
+        while pendingPermissions.contains(name) && Date() < deadline {
+            let alert = springboard.alerts.firstMatch
+            if alert.exists {
+                let button = alert.buttons.matching(allow).firstMatch
+                if button.exists {
+                    shot(name, settle: 0.6)
+                    button.tap()
+                    pendingPermissions.removeAll { $0 == name }
+                    RunLoop.current.run(until: Date().addingTimeInterval(1))
+                    break
+                }
+            }
+            _ = app.buttons["dock-Inicio"].isHittable
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+        if pendingPermissions.contains(name) {
+            persistText(springboard.debugDescription, named: "springboard-" + name + ".txt")
+            pendingPermissions.removeAll { $0 == name }
+        }
+    }
+
+    /// Durante la ruta: confirmación del dock, Dynamic Island, avisos y pantalla bloqueada; vuelve a la app.
+    private func tripOutsideTheApp() {
+        if let home = app.buttons.matching(identifier: "dock-Inicio").allElementsBoundByIndex.last(where: \.isHittable) {
+            home.tap()
+            if app.buttons["Finalizar trayecto"].waitForExistence(timeout: 4) {
+                shot("Confirmar fin desde el dock", settle: 0.6)
+                let cancel = app.sheets.buttons["Cancelar"]
+                if cancel.exists { cancel.tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap() }
+            }
+        }
+        XCUIDevice.shared.press(.home)
+        shot("Dynamic Island en la pantalla de inicio", settle: 6)
+        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.028)).press(forDuration: 1.2)
+        shot("Dynamic Island ampliada", settle: 1.5)
+        // Bloquear a mitad del trayecto y despertar con el botón lateral (el de inicio desbloquea sin mostrarla).
+        XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        // La primera vez el sistema pregunta si permite las actividades en vivo en la pantalla bloqueada.
+        let allowActivities = springboard.buttons["Permitir"]
+        if allowActivities.waitForExistence(timeout: 3) {
+            shot("Permiso de actividades en vivo", settle: 0.5)
+            allowActivities.tap()
+        }
+        shot("Pantalla bloqueada con el viaje", settle: 2.5)
+        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.99))
+            .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)))
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        XCUIDevice.shared.press(.home)
+        let soon = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'Se acerca'")).firstMatch
+        if need("Aviso: se acerca tu bajada"), soon.waitForExistence(timeout: 600) { shot("Aviso: se acerca tu bajada", settle: 0.5) }
+        let next = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'siguiente'")).firstMatch
+        if need("Aviso: tu parada es la siguiente"), next.waitForExistence(timeout: 120) { shot("Aviso: tu parada es la siguiente", settle: 0.5) }
+        app.activate()
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+    }
+
+    private func dragPanel(_ dy: CGFloat) {
+        let handle = app.buttons["home-panel-handle"]
+        guard handle.waitForExistence(timeout: 5), handle.isHittable else { return }
+        let center = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        center.press(forDuration: 0.1, thenDragTo: center.withOffset(CGVector(dx: 0, dy: dy)))
+    }
+
+    private func searchRoutes(_ text: String) {
+        let search = app.textFields["catalog-search"]
+        guard search.waitForExistence(timeout: 10) else { return }
+        if app.buttons["Borrar búsqueda"].exists { app.buttons["Borrar búsqueda"].tap() }
+        focus(search)
+        search.typeText(text)
+    }
+
+    private func dismissKeyboard() {
+        if app.keyboards.firstMatch.exists { app.typeText("\n") }
+    }
+
+    /// Todas las pantallas con datos reales: la app como la instala alguien (sin modos de prueba), catálogo
+    /// embebido real, Apple Maps real y GPS simulado. Solo corre con DEMO_TOUR=1 (ver scripts/demo_captures.py).
+    func testDemoTour() throws {
+        guard ProcessInfo.processInfo.environment["DEMO_TOUR"] == "1" else { throw XCTSkip("Solo para capturas de demostración") }
+        continueAfterFailure = true
+        handlePermissionsForDemo()
+        let tripPath = ProcessInfo.processInfo.environment["DEMO_TRIP_PATH"] ?? NSTemporaryDirectory() + "demo-trip.json"
+        let destinationQuery = ProcessInfo.processInfo.environment["DEMO_DESTINATION"] ?? "Plaza Río Tijuana"
+        app.launchArguments = ["--demo-trip"]
+        app.launch()
+
+        // Primer uso
+        // Inicio pide la ubicación al abrir y el diálogo tapa la bienvenida: esta se captura limpia al reabrir.
+        if app.buttons["Continuar"].waitForExistence(timeout: 30) {
+            noteOrder("Bienvenida")
+            app.buttons["Continuar"].tap()
+        }
+        acceptSystemAlert("Permiso de ubicación", timeout: 20)
+        if ProcessInfo.processInfo.environment["DEMO_PROBE"] == "1" { shot("Después del permiso", settle: 3); return }
+        XCTAssertTrue(app.textFields["trip-place-search"].waitForExistence(timeout: 30))
+        shot("Inicio con tu ubicación", settle: 5)
+        // Rutas se prepara antes de aceptar el permiso: «Cerca de ti» aparece desde la siguiente apertura.
+        // En esa apertura se vuelve a mostrar la bienvenida, ya sin el diálogo encima.
+        app.terminate()
+        app.launchArguments = ["--demo-trip"] + (need("Bienvenida") ? ["-welcome-seen", "NO"] : [])
+        app.launch()
+        if need("Bienvenida"), app.buttons["Continuar"].waitForExistence(timeout: 30) {
+            shot("Bienvenida", settle: 2)
+        }
+        // El toque puede perderse mientras la bienvenida termina de aparecer: se repite hasta que se cierre.
+        for _ in 0..<5 where app.buttons["welcome-continue"].exists {
+            if app.buttons["welcome-continue"].isHittable { app.buttons["welcome-continue"].tap() }
+            RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        }
+        XCTAssertTrue(app.textFields["trip-place-search"].waitForExistence(timeout: 30))
+
+        // Rutas, listas y favoritos: el bloque entero se salta cuando todas sus pantallas están aprobadas.
+        if need("Favoritos vacío", "Rutas por zona y cerca de ti", "Mis listas vacío", "Todas las rutas", "Filtrar por grupo", "Buscar rutas con teclado", "Rutas sin coincidencias", "Resultados de búsqueda de rutas", "Ficha de ruta", "Información de la ruta", "Ruta guardada en favoritos", "Guardar en listas", "Nueva lista", "Ruta guardada en una lista", "Ficha de otra ruta", "Mis listas", "Lista con rutas", "Opciones de la lista", "Confirmar eliminar lista", "Favoritos con rutas") {
+        // Vacíos antes de guardar nada
+        tap("dock-Favoritos")
+        XCTAssertTrue(app.navigationBars["Favoritos"].waitForExistence(timeout: 10))
+        shot("Favoritos vacío")
+        tap("dock-Rutas")
+        XCTAssertTrue(app.navigationBars["Rutas"].waitForExistence(timeout: 10))
+        _ = app.staticTexts["Cerca de ti"].waitForExistence(timeout: 20)
+        shot("Rutas por zona y cerca de ti", settle: 3)
+        if softTap(app.buttons["Mis listas"]) {
+            _ = app.navigationBars["Mis listas"].waitForExistence(timeout: 10)
+            shot("Mis listas vacío")
+            softTap(app.buttons["Listo"])
+        }
+        if need("Todas las rutas") {
+            softTap(app.buttons["Todas"])
+            shot("Todas las rutas")
+            softTap(app.buttons["Por zona"])
+        }
+        if need("Filtrar por grupo"), softTap(app.buttons["Filtrar por grupo"]) {
+            shot("Filtrar por grupo")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        }
+
+        // Búsqueda de rutas
+        if need("Buscar rutas con teclado") {
+            searchRoutes("Centro")
+            shot("Buscar rutas con teclado")
+        }
+        if need("Rutas sin coincidencias") {
+            searchRoutes("zzzz")
+            _ = app.staticTexts["Sin coincidencias"].waitForExistence(timeout: 5)
+            shot("Rutas sin coincidencias")
+        }
+        searchRoutes("Fundadores")
+        dismissKeyboard()
+        shot("Resultados de búsqueda de rutas")
+
+        // Ficha real con información
+        if softTap(app.buttons["catalog-feature_7eb377470e968bbdb36536f6"]) || softTap(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'catalog-feature'")).firstMatch) {
+            _ = app.buttons["Guardar en listas"].waitForExistence(timeout: 10)
+            shot("Ficha de ruta", settle: 3)
+            if need("Información de la ruta"), softTap(app.buttons["catalog-information"]) {
+                shot("Información de la ruta", settle: 2)
+                softTap(app.buttons["catalog-information-close"])
+                let closed = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.buttons["catalog-information-close"])
+                wait(for: [closed], timeout: 10)
+            }
+            let favorite = app.buttons["favorite-toggle"]
+            if favorite.waitForExistence(timeout: 5), favorite.label == "Guardar en favoritos" {
+                favorite.tap()
+                shot("Ruta guardada en favoritos", settle: 0.5)
+            }
+            if softTap(app.buttons["Guardar en listas"]) {
+                _ = app.navigationBars["Guardar en listas"].waitForExistence(timeout: 10)
+                shot("Guardar en listas")
+                if softTap(app.buttons["list-new"]) {
+                    let alert = app.alerts["Nueva lista"]
+                    if alert.waitForExistence(timeout: 5) {
+                        alert.textFields["Nombre de la lista"].typeText("Trabajo")
+                        shot("Nueva lista")
+                        alert.buttons["Crear"].tap()
+                    }
+                }
+                let row = app.buttons["Trabajo"]
+                if row.waitForExistence(timeout: 5), (row.value as? String ?? "").hasPrefix("Sin guardar") { row.tap() }
+                shot("Ruta guardada en una lista")
+                softTap(app.buttons["Listo"])
+            }
+            softTap(app.buttons["Cerrar"])
+        }
+
+        // Segunda ruta real, también en favoritos y en la lista
+        searchRoutes("Murua")
+        dismissKeyboard()
+        if softTap(app.buttons["catalog-centro-murua"]) || softTap(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'catalog-'")).element(boundBy: 0)) {
+            _ = app.buttons["Guardar en listas"].waitForExistence(timeout: 10)
+            shot("Ficha de otra ruta", settle: 3)
+            let favorite = app.buttons["favorite-toggle"]
+            if favorite.waitForExistence(timeout: 5), favorite.label == "Guardar en favoritos" { favorite.tap() }
+            if softTap(app.buttons["Guardar en listas"]) {
+                let row = app.buttons["Trabajo"]
+                if row.waitForExistence(timeout: 5), (row.value as? String ?? "").hasPrefix("Sin guardar") { row.tap() }
+                softTap(app.buttons["Listo"])
+            }
+            softTap(app.buttons["Cerrar"])
+        }
+        if app.buttons["Borrar búsqueda"].exists { app.buttons["Borrar búsqueda"].tap() }
+        dismissKeyboard()
+
+        // Listas con datos
+        if softTap(app.buttons["Mis listas"]) {
+            _ = app.navigationBars["Mis listas"].waitForExistence(timeout: 10)
+            shot("Mis listas")
+            if softTap(app.buttons["Trabajo"]) {
+                _ = app.navigationBars["Trabajo"].waitForExistence(timeout: 10)
+                shot("Lista con rutas")
+                if need("Opciones de la lista", "Confirmar eliminar lista"), softTap(app.buttons["list-options"]) {
+                    shot("Opciones de la lista", settle: 0.8)
+                    if softTap(app.buttons["Eliminar lista"].firstMatch, timeout: 3) {
+                        shot("Confirmar eliminar lista", settle: 0.8)
+                        let cancel = app.buttons["Cancelar"]
+                        if cancel.waitForExistence(timeout: 3) { cancel.firstMatch.tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap() }
+                    } else {
+                        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+                    }
+                }
+                app.navigationBars.buttons.element(boundBy: 0).tap()
+            }
+            softTap(app.buttons["Listo"])
+        }
+
+        // Favoritos con datos
+        tap("dock-Favoritos")
+        _ = app.navigationBars["Favoritos"].waitForExistence(timeout: 10)
+        shot("Favoritos con rutas", settle: 2)
+
+        }
+
+        // Planear un viaje real
+        tap("dock-Inicio")
+        let place = app.textFields["trip-place-search"]
+        focus(place)
+        shot("Buscar destino")
+        place.typeText(destinationQuery)
+        let firstPlace = app.buttons["trip-place-0"]
+        if firstPlace.waitForExistence(timeout: 20) {
+            shot("Resultados de lugares", settle: 1.5)
+            firstPlace.tap()
+        }
+        let result = app.staticTexts["trip-result"]
+        XCTAssertTrue(result.waitForExistence(timeout: 120))
+        _ = app.buttons["trip-option-1"].waitForExistence(timeout: 60)
+        shot("Viaje recomendado", settle: 4)
+        // Con el panel abierto: las opciones, los tramos y la hora de salida quedan a la vista.
+        if need("Detalle del viaje", "Viaje con otra ruta", "Viaje a pie", "Tramo del viaje en el mapa", "Tramo en ruta en el mapa", "Hora de salida") {
+            dragPanel(-260)
+            shot("Detalle del viaje", settle: 1.5)
+            // La alternativa con otra ruta llega después: mientras dice «Buscando…» la opción 1 es «A pie».
+            let searching = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Buscando'")).firstMatch
+            let searchDeadline = Date().addingTimeInterval(90)
+            while searching.exists && Date() < searchDeadline { RunLoop.current.run(until: Date().addingTimeInterval(1)) }
+            if need("Viaje con otra ruta"), softTap(app.buttons["trip-option-1"], timeout: 3) { shot("Viaje con otra ruta", settle: 2.5) }
+            if need("Viaje a pie"), softTap(app.buttons["trip-option-2"], timeout: 3) { shot("Viaje a pie", settle: 2.5) }
+            softTap(app.buttons["trip-option-0"], timeout: 3)
+            if need("Hora de salida"), softTap(app.buttons["trip-departure"], timeout: 3) {
+                shot("Hora de salida", settle: 1)
+                // Se cierra el menú tocando el mapa: «Ahora» también es el rótulo del botón de salida.
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+                RunLoop.current.run(until: Date().addingTimeInterval(1))
+            }
+            if softTap(app.buttons["trip-show-leg-0"], timeout: 3) { shot("Tramo del viaje en el mapa", settle: 2.5) }
+            if softTap(app.buttons["trip-show-leg-1"], timeout: 3) { shot("Tramo en ruta en el mapa", settle: 2.5) }
+            dragPanel(260)
+        }
+        if softTap(app.buttons["home-save-work"], timeout: 3) { shot("Destino guardado como Trabajo", settle: 0.4) }
+
+        // Viaje con GPS simulado (scripts/demo_captures.py mueve la ubicación al aparecer el archivo del viaje)
+        try? FileManager.default.removeItem(atPath: tripPath + ".done")
+        softTap(app.buttons["trip-option-0"], timeout: 3)
+        tap("trip-begin")
+        if !app.buttons["trip-finish"].waitForExistence(timeout: 5), app.buttons["trip-begin"].isHittable { app.buttons["trip-begin"].tap() }
+        acceptSystemAlert("Permiso de avisos", timeout: 30)
+        XCTAssertTrue(app.buttons["trip-finish"].waitForExistence(timeout: 15))
+        shot("Viaje en curso: primera etapa", settle: 3)
+        if need("Viaje con el panel ampliado") {
+            dragPanel(-200)
+            shot("Viaje con el panel ampliado")
+            dragPanel(200)
+        }
+        if need("Confirmar fin del viaje"), softTap(app.buttons["trip-finish"], timeout: 3) {
+            shot("Confirmar fin del viaje", settle: 0.8)
+            let cancel = app.alerts.buttons["Cancelar"]
+            if cancel.waitForExistence(timeout: 3) { cancel.tap() }
+        }
+
+        // Etapas a mano: las caminatas se confirman con su botón; el GPS solo recorre el tramo en ruta,
+        // que es el que mueve la actividad en vivo y dispara los avisos de bajada.
+        if softTap(app.buttons["trip-walk-arrived"], timeout: 10) { signal("en-parada") }
+        if app.buttons["trip-board"].waitForExistence(timeout: 15) {
+            shot("Esperando la ruta en la parada", settle: 3)
+            app.buttons["trip-board"].tap()
+        }
+        if app.buttons["trip-alight"].waitForExistence(timeout: 15) {
+            signal("a-bordo")
+            shot("En la ruta", settle: 4)
+            tripOutsideTheApp()
+            if app.buttons["trip-alight"].waitForExistence(timeout: 5) { app.buttons["trip-alight"].tap() }
+        }
+        if app.buttons["trip-walk-arrived"].waitForExistence(timeout: 20) {
+            shot("Caminata al destino", settle: 3)
+            app.buttons["trip-walk-arrived"].tap()
+        }
+        let done = app.buttons["trip-close"]
+        if done.waitForExistence(timeout: 30) {
+            shot("Llegaste al destino", settle: 2)
+            if need("Compartir llegada"), softTap(app.buttons["trip-share"], timeout: 3) {
+                // La hoja de compartir tarda en abrir: se espera a que aparezca antes de capturar.
+                _ = app.otherElements["ActivityListView"].waitForExistence(timeout: 8)
+                shot("Compartir llegada", settle: 2.5)
+                springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
+                RunLoop.current.run(until: Date().addingTimeInterval(1))
+                if app.buttons["Cerrar"].exists { app.buttons["Cerrar"].tap() }
+            }
+            softTap(app.buttons["trip-close"])
+        }
+        FileManager.default.createFile(atPath: tripPath + ".done", contents: nil)
+
+        // Inicio con lo guardado
+        XCTAssertTrue(app.textFields["trip-place-search"].waitForExistence(timeout: 15))
+        if softTap(app.buttons["Quitar destino"], timeout: 3) { RunLoop.current.run(until: Date().addingTimeInterval(1)) }
+        shot("Inicio con Trabajo y recientes", settle: 3)
+        focus(app.textFields["trip-place-search"])
+        shot("Búsqueda con recientes")
+        softTap(app.buttons["Cerrar"], timeout: 3)
+        // El teclado tapa el dock: se cierra antes de cambiar de pestaña.
+        dismissKeyboard()
+        if app.keyboards.firstMatch.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).tap() }
+
+        // «Ir con esta ruta»: Inicio pide el destino para planear con ella
+        if need("Planear con una ruta elegida") {
+        tap("dock-Rutas")
+        if softTap(app.buttons["catalog-centro-murua"]) || softTap(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'catalog-feature'")).firstMatch) {
+            if softTap(app.buttons["route-use"]) {
+                _ = app.textFields["trip-place-search"].waitForExistence(timeout: 10)
+                shot("Planear con una ruta elegida", settle: 3)
+                softTap(app.buttons["Quitar ruta"], timeout: 8)
+            } else {
+                softTap(app.buttons["Cerrar"])
+            }
+        }
+
+        }
+
+        // Texto grande
+        guard need("Inicio con texto grande", "Rutas con texto grande", "Favoritos con texto grande") else { return }
+        app.terminate()
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+        app.launch()
+        _ = app.textFields["trip-place-search"].waitForExistence(timeout: 30)
+        shot("Inicio con texto grande", settle: 4)
+        tap("dock-Rutas")
+        shot("Rutas con texto grande", settle: 2)
+        tap("dock-Favoritos")
+        shot("Favoritos con texto grande", settle: 2)
+    }
+
     func testAppScreensWithCatalog() throws {
         try checkRealTrip(includeSearch: true)
     }

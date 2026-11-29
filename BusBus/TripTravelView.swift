@@ -79,7 +79,29 @@ import Accessibility
             resumeAboard = resume.aboard
         }
         connectLocations()
+        #if DEBUG
+        writeDemoPath()
+        #endif
     }
+
+    #if DEBUG
+    /// Capturas de demostración: deja los tramos del viaje en un archivo para que el GPS simulado los recorra.
+    private func writeDemoPath() {
+        guard ProcessInfo.processInfo.arguments.contains("--demo-trip"),
+              let output = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+                .appendingPathComponent("demo-trip.json") else { return }
+        let legs: [[String: Any]] = trip.legs.map { leg in
+            switch leg {
+            case .walk(_, _, let route):
+                return ["kind": "walk", "points": route.points.map { [$0.latitude, $0.longitude] }]
+            case .ride(let service, let stops):
+                let points = service.section(through: stops) ?? stops.map(\.point)
+                return ["kind": "ride", "points": points.map { [$0.latitude, $0.longitude] }]
+            }
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: legs) { try? data.write(to: output) }
+    }
+    #endif
 
     private static let locationErrorMessage = "No se pudo actualizar tu ubicación."
 
