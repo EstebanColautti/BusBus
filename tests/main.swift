@@ -589,6 +589,16 @@ func testTripSearchSession() async throws {
     check(TripSearchSession.routeLabel(session.trip!) == "R3", "Recomienda la ruta directa")
     check(session.recommended != nil && session.alternative.map(TripSearchSession.routeLabel) == "R1 + R2",
           "La otra opción usa rutas distintas")
+    // Una alternativa al menos 5 min más rápida sin caminar más pasa a recomendada.
+    func walkTrip(_ seconds: Double, _ meters: Double) -> PlannedTrip {
+        let a = GeoPoint(latitude: 32, longitude: -117), b = GeoPoint(latitude: 32, longitude: -117 + meters / 94_400)
+        let route = WalkingRoute(points: [a, b], steps: [], duration: seconds)
+        return PlannedTrip(catalogVersion: "session", legs: [.walk(from: a, to: b, route: route)], transfers: 0,
+                           walkingMeters: route.length, exceedsPreferences: false)
+    }
+    check(TripSearchSession.isClearlyFaster(walkTrip(600, 500), than: walkTrip(1200, 500)), "La más rápida se recomienda")
+    check(!TripSearchSession.isClearlyFaster(walkTrip(1000, 500), than: walkTrip(1200, 500)), "2 min no cambian la recomendada")
+    check(!TripSearchSession.isClearlyFaster(walkTrip(600, 900), than: walkTrip(1200, 500)), "Si camina más no se cambia")
     session.invalidate()
     check(session.trip == nil && session.alternative == nil && session.recommended == nil && session.message.isEmpty, "Invalidar limpia todo")
     session.calculate(network: network, origin: stops[0].point, destination: stops[0].point, requiredRouteID: nil, departure: nil)

@@ -95,7 +95,7 @@ import Foundation
                     onFound(result)
                     confirmWalks(result, origin: origin, destination: destination)
                     findAlternative(to: result, network: network, origin: origin, destination: destination,
-                                    departure: departure, animate: animate)
+                                    departure: departure, promotes: requiredRouteID == nil, animate: animate, onFound: onFound)
                     findWalking(catalogVersion: network.version, origin: origin, destination: destination)
                 case .paused: paused = true; message = "La búsqueda necesita continuar."
                 case .unavailable:
@@ -169,8 +169,17 @@ import Foundation
             && (abs((candidate.duration ?? 0) - (result.duration ?? 0)) >= 60 || abs(candidate.walkingMeters - result.walkingMeters) >= 100)
     }
 
+    /// La otra opción pasa a recomendada si llega al menos 5 min antes sin caminar más: el costo del planificador usa
+    /// tiempos fijos y la duración mostrada los aprendidos y las caminatas medidas, así que a veces no coinciden.
+    static func isClearlyFaster(_ candidate: PlannedTrip, than result: PlannedTrip) -> Bool {
+        guard let fast = candidate.duration, let slow = result.duration else { return false }
+        return fast <= slow - 300 && candidate.walkingMeters <= result.walkingMeters + 100
+            && (!candidate.exceedsPreferences || result.exceedsPreferences)
+    }
+
     private func findAlternative(to result: PlannedTrip, network: TripNetwork, origin: GeoPoint, destination: GeoPoint,
-                                 departure: Date?, animate: @escaping (@escaping () -> Void) -> Void) {
+                                 departure: Date?, promotes: Bool, animate: @escaping (@escaping () -> Void) -> Void,
+                                 onFound: @escaping (PlannedTrip) -> Void) {
         let routeIDs = Set(result.legs.compactMap { leg -> String? in
             guard case .ride(let service, _) = leg else { return nil }
             return service.catalogRouteID ?? service.id
@@ -187,7 +196,20 @@ import Foundation
             defer { if !Task.isCancelled { searchingAlternative = false } }
             if case .found(let candidate)? = try? await options.searchContinuously(from: origin, to: destination, timeout: .seconds(35)),
                !Task.isCancelled, Self.isDistinctAlternative(candidate, to: result) {
-                animate { self.alternative = candidate }
+                let current = recommended ?? result
+                guard promotes, Self.isClearlyFaster(candidate, than: current) else {
+                    animate { self.alternative = candidate }
+                    return
+                }
+                // Se intercambian: la más rápida queda como recomendada y sus caminatas estimadas se confirman.
+                let viewing = !showingAlternative
+                animate {
+                    self.recommended = candidate
+                    self.alternative = current
+                    if viewing { self.trip = candidate }
+                }
+                if viewing { onFound(candidate) }
+                confirmWalks(candidate, origin: origin, destination: destination)
             }
         }
     }

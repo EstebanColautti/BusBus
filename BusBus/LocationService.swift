@@ -7,6 +7,8 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     @Published private(set) var horizontalAccuracy: CLLocationAccuracy?
     @Published private(set) var message: String?
     @Published private(set) var isRequesting = false
+    /// Permiso actual: Rutas lo observa para mostrar «Cerca de ti» en cuanto se concede.
+    @Published private(set) var authorization: CLAuthorizationStatus = .notDetermined
     private let manager = CLLocationManager()
     private var tracking = false
     private var timeout: DispatchWorkItem?
@@ -15,6 +17,15 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        authorization = manager.authorizationStatus
+    }
+
+    /// La bienvenida explica la ubicación y pide el permiso al cerrarse; antes, el diálogo del sistema la tapaba.
+    private var welcomePending: Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains(where: { $0 == "--ui-testing" || $0.hasPrefix("--catalog-") }) { return false }
+        #endif
+        return !UserDefaults.standard.bool(forKey: "welcome-seen")
     }
 
     func request(continuously: Bool = false) {
@@ -51,7 +62,9 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
 
     private func resolveAuthorization() {
         switch manager.authorizationStatus {
-        case .notDetermined: manager.requestWhenInUseAuthorization()
+        case .notDetermined:
+            // Sigue pendiente: al conceder el permiso desde la bienvenida, el cambio de permiso retoma la petición.
+            if !welcomePending { manager.requestWhenInUseAuthorization() }
         case .authorizedWhenInUse, .authorizedAlways:
             guard timeout == nil, isRequesting else { return }
             let work = DispatchWorkItem { [weak self] in
@@ -72,6 +85,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        authorization = manager.authorizationStatus
         if isRequesting || tracking {
             if manager.authorizationStatus == .denied || manager.authorizationStatus == .restricted {
                 point = nil

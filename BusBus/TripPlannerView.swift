@@ -691,7 +691,8 @@ struct TripPlannerView: View {
                         if searchingPlaces {
                             AppLoadingView(title: "Buscando lugares…", symbol: "magnifyingglass", compact: true).padding(.vertical, 8)
                         }
-                        if !searchMessage.isEmpty {
+                        // Con los recientes a la vista la pista sobra (antes se encimaba con ellos).
+                        if !searchMessage.isEmpty && !showsSearchShortcuts {
                             Text(searchMessage).font(AppDesign.explanation).foregroundStyle(AppDesign.secondaryInk)
                                 .frame(maxWidth: .infinity).padding(.vertical, 14)
                         }

@@ -316,6 +316,14 @@ struct CatalogView: View {
         .alert("No se pudo abrir el catálogo", isPresented: Binding(
             get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } }
         )) { Button("Aceptar") { errorMessage = nil } } message: { Text(errorMessage ?? "") }
+        // En el primer uso Rutas se monta antes de que se conceda el permiso: «Cerca de ti» llega al concederlo.
+        .onChange(of: nearby.authorization) { _, status in
+            guard routesTab, nearby.point == nil, status == .authorizedWhenInUse || status == .authorizedAlways else { return }
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--ui-testing") { return }
+            #endif
+            nearby.request()
+        }
         .task {
             // «Cerca de ti»: solo en Rutas y si ya hay permiso (no pide permiso desde aquí).
             if routesTab, CLLocationManager().authorizationStatus == .authorizedWhenInUse
@@ -1354,7 +1362,11 @@ struct CatalogView: View {
                     }
                     if feature.kind == .route {
                         ForEach(serviceCategories, id: \.0) { category, title in
-                            let values = (information?.fields ?? []).filter { $0.category == category }.map(\.value)
+                            // Algunos valores del catálogo ya traen el rótulo («Tarifa: $16.00»): no se repite.
+                            let values = (information?.fields ?? []).filter { $0.category == category }.map { field in
+                                field.value.lowercased().hasPrefix(title.lowercased() + ":")
+                                    ? String(field.value.dropFirst(title.count + 1)).trimmingCharacters(in: .whitespaces) : field.value
+                            }
                             Text(title + ": " + (values.isEmpty ? "Desconocido" : values.joined(separator: " · ")))
                         }
                         Text("Color del vehículo: " + (feature.routeDetails?.vehicleColor ?? "Desconocido"))
